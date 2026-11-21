@@ -4,6 +4,7 @@ import csv
 import argparse
 import importlib.util
 import unittest
+import sys
 import uuid
 from pathlib import Path
 
@@ -12,6 +13,7 @@ import soundfile as sf
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "assemble_stems.py"
+sys.path.insert(0, str(SCRIPT.parent))
 SPEC = importlib.util.spec_from_file_location("assemble_stems_content_gate", SCRIPT)
 assembly = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(assembly)

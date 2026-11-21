@@ -1,0 +1,4 @@
+interface:
+  display_name: "Dubbing Vocal Assembly beta2.9"
+  short_description: "三种角色分轨来料逐句找音频、零截断对齐台本并分轨交付"
+  default_prompt: "Use $dubbing-vocal-assembly to match each line of role-separated Japanese dubbing audio, align it to the final script, anchor untimed reactions against the original, and verify every cue on the rendered WAV before delivery."

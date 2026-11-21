@@ -1,0 +1,11 @@
+# 逐条反应声定位与成品 WAV 放行
+
+以下子命令均由 `scripts/assemble_stems.py` 提供。每次处理一集，所有工作文件写入独立目录。程序读取 UTF-8 的 TSV。使用带 NumPy、SoundFile、FFmpeg 的环境；成品波形搜索优先使用 CUDA PyTorch，CPU 回退使用 SciPy。渲染、复测在同一系统运行以便解析绝对路径。
+
+1. **先建立事件清单。** 通读该集最终台本或字幕，听整条演员录音，包括第一句前和最后一句后的声音。把每次叹气、惊呼、吸气、短感叹词和句内反应与角色及前后动作对应。已有独立时间码的取原句开始码。没有独立时间码的逐段回看原片并听原声，记真实反应开始、结束、角色、可复核的动作/听觉线索。多个相似的“えっ”逐个找；只有宽泛字幕框、原片缺失、分辨不出是哪一次、该录没录，都保持未完成。ASR 无字时记录其漏识别和实际听到的表演。原片确认的反应不能作为“台本外”豁免。
+2. **录入 `annotations.tsv`。** 每个原台本 cue 一行；每个没有独立时间码的反应再加一个独立 ID，例如 `R07`。列为 `cue_id / role / kind / reaction_ids / text / original_start / original_end / reference_evidence / reviewed_by / semantic_unit`。原台本行使用原 ID（SRT 按顺序从 1 编号）；`kind` 为 `dialogue` 或 `reaction`。原台本行的 `reaction_ids` 列出该句内或就近归属的新增 ID，用逗号分隔；听完确认没有额外反应时填 `-`。新增反应填写听到的内容、原片秒数和线索。两行必须连读时填相同的 `semantic_unit`；没有安全切点就完整保留表演，内部事件仍逐个验收。只有当实际语义和原片均支持时才登记 NG。
+3. **冻结目标并剪辑。** `prepare-targets --script ep.srt --annotations annotations.tsv --original ep.mp4 --episode 01 --output targets.tsv`。脚本保留原有时间码并验证新增时间点可以从原片解码；动作与声音的判断来自实际回看。只有独立时间码时可省略 `--original`。将 `targets.tsv` 同时作为 `match-template`、`plan-reel` 的 `--cue-tsv` 和 `render-plan` 的 `--coverage-source`。连读时在匹配和建计划两步都加 `--group-semantic-units`。分角色先建计划，再合并。相邻句的余量不得包含另一句的发声。无安全切点或原片锚点冲突时保持待复核。首句直接对自己的目标码；独立反应和原片确认的内部反应均须对上自己的锚点。
+   建计划时用 [ASR 原音复听](native-audio-review.md) 的观测表或已完成的听审报告。
+4. **生成工作 WAV。** `render-plan --plan merged.tsv --coverage-source targets.tsv --output work.wav --episode-duration 84.32`。时长换成该集视频或项目要求的准确时长。渲染 QC 为 `pending_output_review`。有已确认的同时发声时使用同一轮生成的同步角色分轨。自动分出的手动轨仍属未完成；修好源计划和 timing 后重新渲染。批量渲染的成功计数只表示生成工作轨。
+5. **逐条听实际 WAV。** `output-review-template --qc work.wav.qc.json --targets targets.tsv --output listened.tsv`。打开表中指定的整集 WAV 或对应角色分轨，听每条及其前后，结合成品波形独立标 `heard_start / heard_end`（秒）。表内记录实际听到的开头、尾音、短反应或跨句归属（`heard_head / heard_tail / reaction_check`）、复核者和结论。连读组须在演员源轨实标每条 `source_start / source_end`，分别对上角色、台词和原片动作。只有核实后填 `verdict=pass`。不同身份的同时发声对照原片和分轨听。不能试听时保持未完成。
+6. **用成品样本放行。** `verify-output --qc work.wav.qc.json --targets targets.tsv --review listened.tsv --episode-duration 84.32 --report release.json`。程序重读 WAV，逐条在试听标记附近搜索整段演员原声，再按共享增益核对双声道样本、开头和尾音；记录实际起止和设备。声学位置与目标比较容差为 2 ms，独立听辨加波形的标记与样本复测最多相差 10 ms。普通对白只有前句实际占用才允许必要顺延。还校验完整目标清单、台本/原片/源录音/成品哈希、分轨可还原总混、样本数与格式。多个相同片段无法区分、内容或听审缺项、错位、声头声尾丢失等都会产生 `not_ready`。只有这份针对当前文件的报告为 `passed` 且全部实际听审完成，才可交付。修改音频、目标或源范围后重新渲染和复测。

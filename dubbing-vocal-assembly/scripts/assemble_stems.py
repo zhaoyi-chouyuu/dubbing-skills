@@ -716,7 +716,7 @@ def mix_aligned(args: argparse.Namespace) -> int:
     write_audio(output, mixed, args.sample_rate, args.subtype)
     loudness = measure_loudness(output, ffmpeg)
     qc = {
-        "status": "ok",
+        "status": "baseline_only",
         "mode": "mix-aligned",
         "output": str(output),
         "sample_rate": args.sample_rate,
@@ -809,6 +809,7 @@ def parse_coverage_source(path: Path) -> list[dict]:
                 raise AssemblyError(f"empty coverage cue_id at row {row_number}")
             cues.append({
                 "cue_id": cue_id,
+                "role": nfc(row.get("role")),
                 "start": parse_timecode(row.get("start")),
                 "end": parse_timecode(row.get("end")),
                 "text": nfc(row.get("text")),
@@ -885,11 +886,12 @@ def parse_cue_tsv(path: Path, episode: str | None, role: str | None) -> list[dic
             if role and nfc(row.get("role")) != nfc(role):
                 continue
             rows.append({
-                "cue_id": nfc(row.get("source_index") or len(rows) + 1),
+                "cue_id": nfc(row.get("cue_id") or row.get("source_index") or len(rows) + 1),
                 "start": parse_timecode(row["start"]),
                 "end": parse_timecode(row["end"]),
                 "role": nfc(row.get("role")),
                 "semantic_unit": nfc(row.get("semantic_unit")),
+                "hard_sync": nfc(row.get("hard_sync")).lower() in {"1", "true", "yes"},
                 "text": nfc(row.get("text")),
             })
     if not rows:
@@ -907,6 +909,7 @@ def group_cues(cues: list[dict], use_semantic_units: bool) -> list[dict]:
             grouped[-1]["end"] = max(grouped[-1]["end"], cue["end"])
             grouped[-1]["cue_id"] += f",{cue['cue_id']}"
             grouped[-1]["text"] += " / " + cue["text"]
+            grouped[-1]["hard_sync"] = grouped[-1].get("hard_sync") or cue.get("hard_sync")
         else:
             item = dict(cue)
             item["group_key"] = key
@@ -1094,6 +1097,11 @@ def detect_energy_regions(
     frame_count = int(math.ceil(len(mono) / frame))
     padded = np.pad(mono, (0, frame_count * frame - len(mono)))
     frame_rms = np.sqrt(np.mean(np.square(padded.reshape(frame_count, frame)), axis=1))
+    if threshold_dbfs <= -60 and frame_rms.size:
+        # Digital silence or a quiet recording can reveal much softer breaths.
+        # Stay above the lower noise decile, bounded by the configured ceiling.
+        quiet_floor = dbfs(np.percentile(frame_rms, 10))
+        threshold_dbfs = min(threshold_dbfs, max(-90.0, quiet_floor + 10.0))
     active = frame_rms >= 10.0 ** (threshold_dbfs / 20.0)
     starts = np.where(np.diff(np.pad(active.astype(np.int8), (1, 1))) == 1)[0]
     ends = np.where(np.diff(np.pad(active.astype(np.int8), (1, 1))) == -1)[0]
@@ -1196,11 +1204,11 @@ def audit_unassigned_source_activity(
     sample_rate: int,
     review_path: Path | None = None,
     lookaround_ms: float = 2000.0,
-    threshold_dbfs: float = -42.0,
-    frame_ms: float = 10.0,
-    bridge_ms: float = 80.0,
-    min_active_ms: float = 60.0,
-    coverage_tolerance_ms: float = 40.0,
+    threshold_dbfs: float = -60.0,
+    frame_ms: float = 2.0,
+    bridge_ms: float = 0.0,
+    min_active_ms: float = 4.0,
+    coverage_tolerance_ms: float = 1.0,
 ) -> dict:
     """Block waveform activity near planned cues that no cue source range covers.
 
@@ -1224,7 +1232,7 @@ def audit_unassigned_source_activity(
     unreviewed = []
     tolerance = coverage_tolerance_ms / 1000.0
     minimum = min_active_ms / 1000.0
-    lookaround = lookaround_ms / 1000.0
+    # The legacy lookaround option no longer limits the full-source audit.
 
     for source, source_rows in grouped.items():
         if source not in cache:
@@ -1241,12 +1249,17 @@ def audit_unassigned_source_activity(
         )
         if not cue_ranges:
             continue
+        for review in reviews:
+            if review["source"] == source and any(
+                min(review["end"], end) - max(review["start"], start) > tolerance
+                for start, end, _ in cue_ranges
+            ):
+                raise AssemblyError("NG/extra exclusion overlaps an assigned performance; narrow the review")
         covered = [
             (max(0.0, start - tolerance), min(duration, end + tolerance))
             for start, end, _ in cue_ranges
         ]
-        context_start = max(0.0, cue_ranges[0][0] - lookaround)
-        context_end = min(duration, max(end for _, end, _ in cue_ranges) + lookaround)
+        context_start, context_end = 0.0, duration
         regions = detect_energy_regions(
             data, sample_rate, threshold_dbfs, frame_ms, bridge_ms,
             min_active_ms, 0.0,
@@ -1301,7 +1314,7 @@ def audit_unassigned_source_activity(
                     unreviewed.append(detection)
     return {
         "status": "needs_review" if unreviewed else "passed",
-        "lookaround_ms": lookaround_ms,
+        "scope": "whole_source",
         "threshold_dbfs": threshold_dbfs,
         "frame_ms": frame_ms,
         "bridge_ms": bridge_ms,
@@ -1374,7 +1387,20 @@ def inspect_source_boundaries(
             f"post-roll {post_roll_ms:.1f} ms is shorter than required {min_safety_ms:.1f} ms"
         )
 
-    edge_limit = max(absolute_dbfs, active_rms - relative_drop_db)
+    # Short local windows catch low-level onsets that a 40 ms average dilutes.
+    # At internal cuts check the material on both sides of the blade.
+    def edge_level(pos):
+        side = max(1, round(sample_rate * .002))
+        left = data[max(0, pos - probe):pos]
+        right = data[pos:min(len(data), pos + probe)]
+        return max((window_rms_dbfs(part[i:i + side]) for part in (left, right)
+                    for i in range(0, len(part), side)), default=-240.0)
+
+    if not at_source_start:
+        head_rms = edge_level(cut_start_sample)
+    if not at_source_end:
+        tail_rms = edge_level(cut_end_sample)
+    edge_limit = min(absolute_dbfs, active_rms - relative_drop_db)
     if not at_source_start and head_rms >= edge_limit:
         problems.append(
             f"cut start edge remains active ({head_rms:.1f} dBFS; safe limit {edge_limit:.1f} dBFS)"
@@ -1431,6 +1457,7 @@ PLAN_COLUMNS = [
     "status", "source_path", "source_cut_start", "source_active_start",
     "source_active_end", "source_cut_end", "target_start", "target_end",
     "cue_id", "role", "text", "timing_policy", "overlap_evidence",
+    "native_review", "native_review_sha256",
     "hard_sync", "source_transcript", "source_match_method",
     "source_match_confidence", "content_start_evidence", "content_end_evidence",
     "asr_alignment_evidence", "waveform_evidence", "source_evidence",
@@ -1439,6 +1466,8 @@ PLAN_COLUMNS = [
 
 
 def plan_reel(args: argparse.Namespace) -> int:
+    if Path(args.plan).exists():
+        raise AssemblyError(f"refusing to overwrite existing plan: {args.plan}")
     audio = Path(args.audio).resolve()
     ffmpeg = find_ffmpeg(args.ffmpeg)
     data = read_audio(audio, args.sample_rate, ffmpeg)
@@ -1465,6 +1494,21 @@ def plan_reel(args: argparse.Namespace) -> int:
             data, args.sample_rate, args.threshold_dbfs, args.frame_ms,
             args.bridge_ms, args.min_active_ms, args.pad_ms,
         )
+    from native_audio_review import validate as validate_native, digest
+    native_path = getattr(args, "native_review", None)
+    observations = getattr(args, "asr_observations", None)
+    if observations:
+        if native_path or not args.cue_tsv:
+            raise AssemblyError("use --asr-observations with prepared --cue-tsv and without --native-review")
+        from native_audio_review import review
+        review_dir = Path(str(Path(args.plan).resolve()) + ".native-review")
+        review(argparse.Namespace(targets=args.cue_tsv, observations=observations, role=args.role,
+                                  out_dir=review_dir, context_seconds=2.0,
+                                  ffmpeg=args.ffmpeg))
+        native_path = review_dir / "source-review.json"
+    native_fields = {"native_review": str(Path(native_path).resolve()) if native_path else "",
+                     "native_review_sha256": digest(native_path) if native_path else ""}
+    inventory_hash = digest(args.cue_tsv or args.srt)
     rows = []
     total = len(cues) if source_matches is not None else max(len(regions), len(cues))
     prior_nominal_end = 0.0
@@ -1478,6 +1522,10 @@ def plan_reel(args: argparse.Namespace) -> int:
             match_data, match_problems = validate_source_match(
                 match, cue["cue_id"], audio_duration, args.min_match_confidence
             )
+        if cue and match:
+            for column in ("role", "text"):
+                if nfc(match.get(column)) and nfc(match[column]) != nfc(cue.get(column)):
+                    match_problems.append(f"matched {column} differs from target")
         if source_matches is not None:
             if match is None:
                 match_problems.append("cue is missing from source match TSV")
@@ -1496,6 +1544,13 @@ def plan_reel(args: argparse.Namespace) -> int:
                 region = None
         else:
             region = regions[index] if index < len(regions) else None
+        if match_data and cue:
+            try:
+                validate_native(dict(native_fields, cue_id=cue["cue_id"], role=cue["role"],
+                                     source_path=str(audio), source_active_start=match_data["active_start"],
+                                     source_active_end=match_data["active_end"]), targets_hash=inventory_hash)
+            except (ValueError, OSError, KeyError, TypeError) as exc:
+                match_problems.append(f"source listening review: {exc}")
         nominal_overlap = bool(cue and index > 0 and cue["start"] < prior_nominal_end)
         content_matched = source_matches is not None and match_data is not None and not match_problems
         status = "planned" if content_matched and region and cue and not nominal_overlap else "review"
@@ -1520,6 +1575,7 @@ def plan_reel(args: argparse.Namespace) -> int:
             timing_policy = "review_original"
             overlap_evidence = ""
         rows.append({
+            **native_fields,
             "status": status,
             "source_path": str(audio) if region else "",
             "source_cut_start": f"{region['cut_start']:.6f}" if region else "",
@@ -1533,7 +1589,7 @@ def plan_reel(args: argparse.Namespace) -> int:
             "text": cue["text"] if cue else "",
             "timing_policy": timing_policy,
             "overlap_evidence": overlap_evidence,
-            "hard_sync": "false",
+            "hard_sync": "true" if cue and cue.get("hard_sync") else "false",
             "source_transcript": match_data["transcript"] if match_data else "",
             "source_match_method": match_data["method"] if match_data else "energy_order_only",
             "source_match_confidence": f"{match_data['confidence']:.3f}" if match_data else "",
@@ -1695,6 +1751,8 @@ def plan_batch(args: argparse.Namespace) -> int:
             role=nfc(row.get("role")) or None,
             group_semantic_units=nfc(row.get("group_semantic_units")).lower() in {"1", "true", "yes", "y"},
             source_match_tsv=resolve_job_path(row.get("source_match_tsv", ""), base),
+            native_review=resolve_job_path(row.get("native_review", ""), base),
+            asr_observations=resolve_job_path(row.get("asr_observations", ""), base),
             min_match_confidence=args.min_match_confidence,
             plan=str(plan_path),
             sample_rate=args.sample_rate,
@@ -1745,7 +1803,7 @@ def make_auto_manual_args(args: argparse.Namespace, plan: Path) -> argparse.Name
         manual_cues=None,
         episode=output.stem,
         out_dir=str(output.parent),
-        episode_duration=None,
+        episode_duration=getattr(args, "episode_duration", None),
         fade_ms=args.fade_ms,
         tail_pad=args.tail_pad,
         min_gap_ms=args.min_gap_ms,
@@ -1818,6 +1876,16 @@ def source_activity_audit_from_args(
     args: argparse.Namespace,
 ) -> dict:
     review_value = nfc(getattr(args, "source_activity_review", None))
+    # Padding may contain another already-assigned reaction; a coverage union alone misses duplication.
+    by_source = defaultdict(list)
+    for row in rows:
+        by_source[str(Path(row["source_path"]).resolve())].append(row)
+    for group in by_source.values():
+        ordered = sorted(group, key=lambda row: float(row["source_active_start"]))
+        for prev, nxt in zip(ordered, ordered[1:]):
+            if (float(prev["source_cut_end"]) > float(nxt["source_active_start"]) + .000001 or
+                    float(nxt["source_cut_start"]) < float(prev["source_active_end"]) - .000001):
+                raise AssemblyError(f"cuts include adjacent performance: {prev['cue_id']} / {nxt['cue_id']}; review or group")
     return audit_unassigned_source_activity(
         rows,
         cache,
@@ -1840,6 +1908,9 @@ def render_plan(args: argparse.Namespace) -> int:
         raise AssemblyError("plan contains no rows")
     coverage_source = Path(args.coverage_source).resolve()
     coverage_audit = audit_plan_coverage(rows, coverage_source)
+    from native_audio_review import validate as validate_native
+    for row in rows:
+        validate_native(row, targets_hash=coverage_audit["source_sha256"])
     unresolved = [row for row in rows if nfc(row.get("status")) != "planned"]
     if unresolved:
         return render_manual_stems(make_auto_manual_args(args, plan))
@@ -1854,25 +1925,7 @@ def render_plan(args: argparse.Namespace) -> int:
             raise AssemblyError("intentional_overlap requires overlap_evidence from original material")
         if policy == "intentional_overlap" and not nfc(row.get("reviewed_by")):
             raise AssemblyError("intentional_overlap requires reviewed_by")
-        match_method = nfc(row.get("source_match_method"))
-        if match_method == "energy_order_only":
-            raise AssemblyError(
-                "energy_order_only is never valid for rendering; match every waveform region "
-                "with Japanese ASR/forced alignment and reviewed spoken content"
-            )
-        elif match_method:
-            if match_method not in CONTENT_MATCH_METHODS:
-                raise AssemblyError(f"unsupported source_match_method: {match_method}")
-            if not nfc(row.get("source_transcript")):
-                raise AssemblyError("content-matched plan row requires source_transcript")
-            if not nfc(row.get("source_evidence")) or not nfc(row.get("reviewed_by")):
-                raise AssemblyError("content-matched plan row requires source_evidence and reviewed_by")
-            try:
-                confidence = float(nfc(row.get("source_match_confidence")))
-            except ValueError as exc:
-                raise AssemblyError("content-matched plan row requires numeric source_match_confidence") from exc
-            if not 0.0 <= confidence <= 1.0:
-                raise AssemblyError("source_match_confidence must be between 0 and 1")
+        validate_experimental_source_row(row, args.min_match_confidence)
     ffmpeg = find_ffmpeg(args.ffmpeg)
     cache: dict[str, np.ndarray] = {}
     for row in rows:
@@ -1892,7 +1945,7 @@ def render_plan(args: argparse.Namespace) -> int:
     placements = []
     rows = sorted(rows, key=lambda row: (float(row["target_start"]), nfc(row.get("cue_id"))))
     output_end = coverage_audit["source_last_end"]
-    previous_active_end = 0.0
+    previous_active_end = -math.inf
     schedule = []
     boundary_checks = []
     for row in rows:
@@ -1950,13 +2003,29 @@ def render_plan(args: argparse.Namespace) -> int:
             "reviewed_by": nfc(row.get("reviewed_by")),
             "timing_policy": policy,
             "target_start": target_start,
-            "actual_active_start": actual_active_start,
-            "actual_active_end": actual_active_end,
+            "planned_active_start": actual_active_start,
+            "planned_active_end": actual_active_end,
             "actual_clip_end": actual_clip_end,
             "delay_ms": delay * 1000.0,
             "delay_warning": delay * 1000.0 >= args.warn_delay_ms,
         })
-    mixed = np.zeros((int(math.ceil((output_end + args.tail_pad) * args.sample_rate)), 2), dtype=np.float32)
+    frame_count = math.ceil((output_end + args.tail_pad) * args.sample_rate)
+    duration = getattr(args, "episode_duration", None)
+    if duration is not None:
+        frame_count = round(duration * args.sample_rate)
+        if frame_count <= 0 or any(round(item["planned_active_end"] * args.sample_rate) > frame_count
+                                    for item in schedule):
+            raise AssemblyError("episode duration would truncate active audio")
+    mixed = np.zeros((frame_count, 2), dtype=np.float32)
+    separate_roles = set()
+    for index, item in enumerate(schedule):
+        if item["timing_policy"] == "intentional_overlap":
+            for prior in schedule[:index]:
+                if prior["planned_active_end"] > item["planned_active_start"]:
+                    separate_roles.update((item["role"], prior["role"]))
+    if "" in separate_roles:
+        raise AssemblyError("overlapping voices need identified roles")
+    stem_buffers = {}
     for row, source, cut_start, cut_end, place_start in placements:
         data = cache[source]
         source_start = max(0, int(round(cut_start * args.sample_rate)))
@@ -1972,10 +2041,34 @@ def render_plan(args: argparse.Namespace) -> int:
         if target_sample < 0:
             clip = clip[-target_sample:]
             target_sample = 0
+        available = max(0, frame_count - target_sample)
+        if len(clip) > available:
+            if np.max(np.abs(clip[available:]), initial=0.0) > 1e-5:
+                raise AssemblyError("episode boundary intersects non-silent audio")
+            clip = clip[:available]
         mixed[target_sample : target_sample + len(clip)] += clip
+        if separate_roles:
+            label = ("role", row["role"]) if row["role"] in separate_roles else ("other", "")
+            if label not in stem_buffers:
+                stem_buffers[label] = np.zeros_like(mixed)
+            stem_buffers[label][target_sample:target_sample + len(clip)] += clip
+    before_peak = float(np.max(np.abs(mixed)))
     mixed, _ = normalize_peak(mixed, args.target_peak)
+    gain = float(np.max(np.abs(mixed))) / before_peak
     output = Path(args.output).resolve()
+    delivery_tracks = []
+    for i, ((kind, role), samples) in enumerate(stem_buffers.items(), 1):
+        stem = output.with_name(f"{output.stem}.{i:02d}.{safe_component(role, 'other')}.wav")
+        if np.max(np.abs(samples)) * gain >= 1:
+            raise AssemblyError("role stem would clip; reduce the shared target peak")
+        if stem.exists():
+            raise AssemblyError(f"delivery stem already exists: {stem}")
+        delivery_tracks.append({"kind": kind, "role": role, "path": str(stem)})
     write_audio(output, mixed, args.sample_rate, args.subtype)
+    for track, samples in zip(delivery_tracks, stem_buffers.values()):
+        stem = Path(track["path"])
+        write_audio(stem, samples * gain, args.sample_rate, args.subtype)
+        track["sha256"] = sha256_file(stem)
     loudness = measure_loudness(output, ffmpeg)
     overlap_samples = np.zeros(len(mixed), dtype=np.uint16)
     for _, _, cut_start, cut_end, place_start in placements:
@@ -1983,8 +2076,12 @@ def render_plan(args: argparse.Namespace) -> int:
         end = min(len(mixed), start + int(round((cut_end - cut_start) * args.sample_rate)))
         overlap_samples[start:end] += 1
     qc = {
-        "status": "ok",
+        "status": "pending_output_review",
         "mode": "render-plan",
+        "plan": str(plan), "plan_sha256": sha256_file(plan),
+        "source_sha256": {source: sha256_file(Path(source)) for source in cache},
+        "output_sha256": sha256_file(output), "gain": gain,
+        "min_gap_ms": args.min_gap_ms, "tracks": delivery_tracks,
         "output": str(output),
         "sample_rate": args.sample_rate,
         "channels": 2,
@@ -1998,7 +2095,7 @@ def render_plan(args: argparse.Namespace) -> int:
         "delay_warning_count": sum(item["delay_warning"] for item in schedule),
         "schedule": schedule,
         "source_activity_gate": source_activity_gate,
-        "zero_truncation_gate": {
+        "source_boundary_gate": {
             "status": "passed",
             "checked_cue_count": len(boundary_checks),
             "probe_ms": args.boundary_probe_ms,
@@ -2011,7 +2108,7 @@ def render_plan(args: argparse.Namespace) -> int:
         "loudness": loudness,
         "warnings": [
             "No time-stretching was applied; performance duration was preserved.",
-            "Source cut edges and spoken-content head/tail evidence passed the zero-truncation gate; fades were confined to safety margins.",
+            "Source checks passed; completion requires review of the rendered WAV.",
         ],
     }
     write_json(Path(args.qc_report or f"{output}.qc.json"), qc)
@@ -2062,6 +2159,8 @@ def validate_experimental_source_row(
         )
     require_content_boundary_evidence(row, cue_id)
     require_joint_detection_evidence(row, cue_id)
+    from native_audio_review import validate as validate_native
+    validate_native(row)
     method = nfc(row.get("source_match_method"))
     if method == "energy_order_only":
         raise AssemblyError(
@@ -2193,7 +2292,7 @@ def render_manual_stems(args: argparse.Namespace) -> int:
     placements = []
     schedule = []
     boundary_checks = []
-    previous_safe_active_end = 0.0
+    previous_safe_active_end = -math.inf
     timeline_end = 0.0
     auto_mode = args.manual_cues is None
     for row in rows:
@@ -2451,7 +2550,7 @@ def render_manual_stems(args: argparse.Namespace) -> int:
         "shared_gain_db": dbfs(shared_gain),
         "safe_metrics": audio_metrics(safe_track),
         "manual_metrics": audio_metrics(manual_track),
-        "zero_truncation_gate": {
+        "source_boundary_gate": {
             "status": "passed",
             "checked_cue_count": len(boundary_checks),
             "probe_ms": args.boundary_probe_ms,
@@ -2467,7 +2566,7 @@ def render_manual_stems(args: argparse.Namespace) -> int:
             "Manual-timing split render; do not label it final delivery until manual timing is resolved.",
             "Both full-length stems share one gain and time origin; no independent normalization was applied.",
             "Manual dialogue active starts were placed at script target_start without time-stretching or truncation.",
-            "Source cut edges and spoken-content head/tail evidence passed the zero-truncation gate; fades were confined to safety margins.",
+            "Source checks passed; completion requires review of the rendered WAV.",
             "Use individual clips when manual cues overlap each other.",
         ],
     }
@@ -2491,6 +2590,7 @@ def render_batch(args: argparse.Namespace) -> int:
         raise AssemblyError(f"no plan TSV files found: {plan_dir}")
     with Path(args.coverage_map).resolve().open("r", encoding="utf-8-sig", newline="") as handle:
         coverage_rows = list(csv.DictReader(handle, delimiter="\t"))
+    durations = {nfc(r.get("plan")): r.get("episode_duration") for r in coverage_rows}
     coverage_by_plan = {
         nfc(row.get("plan")): nfc(row.get("coverage_source")) for row in coverage_rows
     }
@@ -2506,7 +2606,9 @@ def render_batch(args: argparse.Namespace) -> int:
         if not coverage_path.is_absolute():
             coverage_path = Path(args.coverage_map).resolve().parent / coverage_path
         output = out_dir / f"{plan.stem}.wav"
+        duration = durations.get(plan.name) or durations.get(plan.stem)
         job_args = argparse.Namespace(
+            episode_duration=parse_timecode(duration) if duration else None,
             plan=str(plan), coverage_source=str(coverage_path), output=str(output), fade_ms=args.fade_ms,
             tail_pad=args.tail_pad, sample_rate=args.sample_rate,
             subtype=args.subtype, target_peak=args.target_peak,
@@ -2537,15 +2639,16 @@ def render_batch(args: argparse.Namespace) -> int:
                     "outputs": [str(auto_normal), str(auto_manual)],
                 })
             else:
-                results.append({"job_id": plan.stem, "status": "ok", "output": str(output)})
+                results.append({"job_id": plan.stem, "status": "pending_output_review", "output": str(output)})
         except (AssemblyError, OSError, sf.LibsndfileError, ValueError) as exc:
             results.append({"job_id": plan.stem, "status": "failed", "error": str(exc)})
     failed = [r for r in results if r["status"] == "failed"]
     split = [r for r in results if r["status"] == "manual_timing_split"]
     summary = {
-        "status": "ok_with_manual_timing" if not failed and split else ("ok" if not failed else "partial"),
+        "status": "partial" if failed else "not_final",
         "job_count": len(results),
-        "success_count": len(results) - len(failed),
+        "rendered_count": len(results) - len(failed),
+        "verified_count": 0,
         "failed_count": len(failed),
         "manual_timing_split_count": len(split),
         "jobs": results,
@@ -2572,16 +2675,16 @@ def add_source_activity_args(parser: argparse.ArgumentParser) -> None:
         ),
     )
     parser.add_argument("--source-activity-lookaround-ms", type=float, default=2000.0)
-    parser.add_argument("--source-activity-threshold-dbfs", type=float, default=-42.0)
-    parser.add_argument("--source-activity-frame-ms", type=float, default=10.0)
-    parser.add_argument("--source-activity-bridge-ms", type=float, default=80.0)
-    parser.add_argument("--source-activity-min-ms", type=float, default=60.0)
-    parser.add_argument("--source-activity-coverage-tolerance-ms", type=float, default=40.0)
+    parser.add_argument("--source-activity-threshold-dbfs", type=float, default=-60.0)
+    parser.add_argument("--source-activity-frame-ms", type=float, default=2.0)
+    parser.add_argument("--source-activity-bridge-ms", type=float, default=0.0)
+    parser.add_argument("--source-activity-min-ms", type=float, default=4.0)
+    parser.add_argument("--source-activity-coverage-tolerance-ms", type=float, default=1.0)
 
 
 def add_boundary_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--boundary-probe-ms", type=float, default=40.0)
-    parser.add_argument("--boundary-absolute-dbfs", type=float, default=-42.0)
+    parser.add_argument("--boundary-absolute-dbfs", type=float, default=-60.0)
     parser.add_argument("--boundary-relative-drop-db", type=float, default=12.0)
     parser.add_argument("--min-safety-ms", type=float, default=80.0)
     add_source_activity_args(parser)
@@ -2640,13 +2743,15 @@ def build_parser() -> argparse.ArgumentParser:
     plan.add_argument("--role")
     plan.add_argument("--group-semantic-units", action="store_true")
     plan.add_argument("--source-match-tsv")
+    plan.add_argument("--native-review", help="source-review.json from review-source-audio")
+    plan.add_argument("--asr-observations", help="run native-audio review from raw per-event ASR observations while planning")
     plan.add_argument("--min-match-confidence", type=float, default=0.75)
     plan.add_argument("--plan", required=True)
     plan.add_argument("--sample-rate", type=int, default=48000)
-    plan.add_argument("--threshold-dbfs", type=float, default=-42.0)
-    plan.add_argument("--frame-ms", type=float, default=10.0)
-    plan.add_argument("--bridge-ms", type=float, default=250.0)
-    plan.add_argument("--min-active-ms", type=float, default=120.0)
+    plan.add_argument("--threshold-dbfs", type=float, default=-60.0)
+    plan.add_argument("--frame-ms", type=float, default=2.0)
+    plan.add_argument("--bridge-ms", type=float, default=0.0)
+    plan.add_argument("--min-active-ms", type=float, default=4.0)
     plan.add_argument("--pad-ms", type=float, default=100.0)
     plan.add_argument("--source-activity-report")
     add_source_activity_args(plan)
@@ -2658,10 +2763,10 @@ def build_parser() -> argparse.ArgumentParser:
     plan_many.add_argument("--plan-dir", required=True)
     plan_many.add_argument("--summary", required=True)
     plan_many.add_argument("--sample-rate", type=int, default=48000)
-    plan_many.add_argument("--threshold-dbfs", type=float, default=-42.0)
-    plan_many.add_argument("--frame-ms", type=float, default=10.0)
-    plan_many.add_argument("--bridge-ms", type=float, default=250.0)
-    plan_many.add_argument("--min-active-ms", type=float, default=120.0)
+    plan_many.add_argument("--threshold-dbfs", type=float, default=-60.0)
+    plan_many.add_argument("--frame-ms", type=float, default=2.0)
+    plan_many.add_argument("--bridge-ms", type=float, default=0.0)
+    plan_many.add_argument("--min-active-ms", type=float, default=4.0)
     plan_many.add_argument("--pad-ms", type=float, default=100.0)
     plan_many.add_argument("--min-match-confidence", type=float, default=0.75)
     add_source_activity_args(plan_many)
@@ -2680,6 +2785,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="immutable SRT/TSV/CSV cue inventory; every cue must occur exactly once in the plan",
     )
     render.add_argument("--output", required=True)
+    render.add_argument("--episode-duration", type=float, help="exact episode duration in seconds")
     render.add_argument("--fade-ms", type=float, default=8.0)
     render.add_argument("--tail-pad", type=float, default=0.25)
     render.add_argument("--min-gap-ms", type=float, default=50.0)
@@ -2725,6 +2831,12 @@ def build_parser() -> argparse.ArgumentParser:
     add_boundary_args(render_many)
     add_audio_output_args(render_many)
     render_many.set_defaults(func=render_batch)
+    from assembly_delivery import add_delivery_commands
+    add_delivery_commands(sub)
+    from native_audio_review import add_command
+    add_command(sub)
+    from whisper_source import add_command as add_asr_command
+    add_asr_command(sub)
     return parser
 
 
@@ -2743,4 +2855,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    sys.modules.setdefault("assemble_stems", sys.modules[__name__])
     raise SystemExit(main())
