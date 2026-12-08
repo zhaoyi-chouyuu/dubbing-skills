@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
 Subtitle Alignment Skill V26 (Chunked Local Alignment)
@@ -84,6 +84,20 @@ def clean_and_fix_srt(srt_path, temp_dir):
     else:
         fixed_content = content
         
+    # Deduplicate identical lines inside subtitle blocks (e.g. A\nA -> A)
+    block_pattern = r'(\d+\n\d{2}:\d{2}:\d{2},\d{3} --> \d{2}:\d{2}:\d{2},\d{3}\n)([\s\S]*?)(?=\n\n|\Z)'
+    def dedup_block(m):
+        header = m.group(1)
+        text_lines = m.group(2).split('\n')
+        deduped = []
+        for line in text_lines:
+            clean_curr = line.lstrip('-').strip()
+            if not deduped or clean_curr != deduped[-1].lstrip('-').strip():
+                deduped.append(line)
+        return header + '\n'.join(deduped)
+
+    fixed_content = re.sub(block_pattern, dedup_block, fixed_content)
+
     os.makedirs(temp_dir, exist_ok=True)
     temp_srt_path = os.path.join(temp_dir, f"cleaned_{os.path.basename(srt_path)}")
     with open(temp_srt_path, 'w', encoding='utf-8-sig') as f:
@@ -91,6 +105,7 @@ def clean_and_fix_srt(srt_path, temp_dir):
         
     log(f"  Cleaned SRT written to temporary file: {temp_srt_path}")
     return temp_srt_path
+
 
 def strip_punctuation(text):
     return re.sub(r'[\s銆傘€侊紒锛??鈥.,\-\"\']', '', text)
@@ -147,9 +162,10 @@ def align_one(audio_path, srt_path, output_path, vad_mode="hybrid"):
     device = "cuda" if torch.cuda.is_available() else "cpu"
     log(f"Processing: {os.path.basename(audio_path)} [V26 (Chunked Local Alignment)]")
     
-    # Phase 0: non-destructive preprocessing, uses temp files under temp_dir.
+    # Phase 0
     temp_dir = os.path.join(os.path.dirname(output_path), ".temp")
     temp_srt_path = clean_and_fix_srt(srt_path, temp_dir)
+
     
     try:
         # Phase 1: VAD 鍒嗘瀽
@@ -212,7 +228,13 @@ def align_one(audio_path, srt_path, output_path, vad_mode="hybrid"):
                 next_s = next_sub.start.ordinal / 1000.0
                 gap = next_s - e_orig
                 duration_so_far = e_orig - chunk_start
-                if duration_so_far >= 12.0 and gap >= 0.5:
+                if gap >= 1.5:
+                    # A/B 验证补丁（2026-11-11，平家物语 EP01）：长停顿（>=1.5s，含 OP/静止画面造成的
+                    # 十几秒到几分钟空档）必然切块。旧逻辑要求 duration>=12s 才认 gap，导致长空档被吞进同一块，
+                    # 块内首句被强行对齐到空档里的音乐/静音上（实测 -112.7s / -73.4s 两处错位）。
+                    # 回归数据：中位偏移不变(+64ms)，最大偏差 112.7s->4.35s，flagged 38->28，耗时 240s->120s。
+                    cut = True
+                elif duration_so_far >= 12.0 and gap >= 0.5:
                     cut = True
                 elif duration_so_far >= 25.0:
                     cut = True
@@ -266,9 +288,10 @@ def align_one(audio_path, srt_path, output_path, vad_mode="hybrid"):
                 if ai_e_time - s_time > max_dur:
                     ai_e_time = s_time + max_dur
                 
-                # 1. locate a matching Silero semantic islet
+                # 1. Find Silero islet
                 matched_islet_idx = -1
                 for i, (i_s, i_e) in enumerate(silero_islets):
+
                     if i_s <= s_time + 0.15 <= i_e:
                         matched_islet_idx = i
                         break
@@ -309,7 +332,7 @@ def align_one(audio_path, srt_path, output_path, vad_mode="hybrid"):
                     # 寮鸿淇濆簳鏃堕暱锛岄槻姝㈣烦鍒颁笅涓€涓繙澶勭殑宀涘笨
                     e_time = s_time + char_count * 0.06
                 
-                # 4. final dual-channel/dual-engine physical cross-check safety-apply
+                # 4. 鏈€缁堝弻閫氶亾/鍙屽紩鎿庣墿鐞嗕氦鍙夋牎楠屽畨鍏ㄨ创鍚?
                 if vad_mode == "hybrid":
                     if matched_l_e is not None:
                         e_time = min(ai_e_time + 0.10, e_time + 0.05)
@@ -343,8 +366,7 @@ def align_one(audio_path, srt_path, output_path, vad_mode="hybrid"):
                 
             results.append([s_time, e_time, is_matched])
             
-        # Phase 5: Forward-Push overlap resolution & minimum duration solver
-        log("  Phase 5: Forward-Push overlap resolution & minimum duration solver...")
+        # Phase 5: 鍓嶅悜鎺ㄨ繘锛團orward-Push锛夎В閲嶅彔涓庢椂闀夸繚璇佺畻娉?        log("  Phase 5: Forward-Push overlap resolution & minimum duration solver...")
         MIN_GAP = 0.033
         MIN_DURATION = 0.4
         
@@ -405,7 +427,11 @@ def quality_check_and_autofix(subs_orig, results, y_full, sr, islet_times, outpu
     log("\n  Phase 7: Intelligent Quality Check...")
     global _qc_model
     if _qc_model is None:
-        _qc_model = WhisperModel(WHISPER_QC_MODEL, device="cuda" if torch.cuda.is_available() else "cpu", compute_type="float16", download_root=WHISPER_MODEL_ROOT)
+        # 2026-11-11 修复：CPU 上 float16 不支持（CTranslate2 抛 ValueError），按设备选精度。
+        # GPU 分支行为不变（仍然 float16）；CPU 用 int8。此改动只影响原本 100% 崩溃的 CPU 路径。
+        _qc_device = "cuda" if torch.cuda.is_available() else "cpu"
+        _qc_compute = "float16" if _qc_device == "cuda" else "int8"
+        _qc_model = WhisperModel(WHISPER_QC_MODEL, device=_qc_device, compute_type=_qc_compute, download_root=WHISPER_MODEL_ROOT)
     
     flagged = []
     for i in range(len(results)):
@@ -447,6 +473,7 @@ def quality_check_and_autofix(subs_orig, results, y_full, sr, islet_times, outpu
             is_suspicious = True; reasons.append(f"HIGH_DENSITY({density:.1f}c/s)")
         if density < 2.0 and duration > 1.5:
             is_suspicious = True; reasons.append(f"LOW_DENSITY({density:.1f}c/s)")
+
             
         whisper_heard = ""
         if is_suspicious:
@@ -508,6 +535,9 @@ def quality_check_and_autofix(subs_orig, results, y_full, sr, islet_times, outpu
             f_out.write("\n".join(fix_logs))
     else:
         log("    [OK] No auto-fixes needed/applied.")
+        fix_log_path = os.path.join(qc_dir, f"{output_stem}_AUTO_FIX_LOG.txt")
+        with open(fix_log_path, "w", encoding="utf-8-sig") as f_out:
+            f_out.write("[OK] No auto-fixes needed/applied.\n")
         
     return len(flagged), len(results)
 

@@ -7,7 +7,7 @@
 | `dubbing-script-preparation` | 配音素材发现、准备与匿名 Speaker 草稿（beta1.6） |
 | `dubbing-script-automation` | 配音台本自动化（beta1.6），交付三份日文 Excel |
 | `dubbing-vocal-assembly` | 按台本/字幕逐句剪辑并对齐配音 |
-| `subtitle-align-skill-gpu` | V26 字幕时间码对齐（WhisperX GPU） |
+| `subtitle-align-skill-gpu` | V26 字幕时间码对齐（WhisperX GPU；可选 Qwen3-ASR + ForcedAligner 试跑） |
 | `shortdrama-text-standards` | 短剧字幕文本规范与质检 |
 | `cms-jp-postdub-subtitle-formatting` | 配音后日文字幕格式整理 |
 | `cosyvoice3-voice-cloning` | CosyVoice3 声音克隆 WebUI |
