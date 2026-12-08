@@ -40,6 +40,12 @@ try:
 except Exception as e:  # noqa: BLE001
     bad.append("cuda")
     print(f"  [FAIL] 检查 CUDA 出错：{e}")
+try:
+    import pykakasi  # noqa: F401
+    print("  [OK]   pykakasi（Cohere 不认识的罕用汉字按读音对齐）")
+except ImportError:
+    print("  [WARN] 没装 pykakasi：Cohere 不认识的罕用汉字（如 呪、嘘）只能按声音能量估计边界，"
+          "建议在 cohere-asr 里 pip install pykakasi")
 sys.exit(1 if bad else 0)
 EOF
   then :; else ok=1; fi

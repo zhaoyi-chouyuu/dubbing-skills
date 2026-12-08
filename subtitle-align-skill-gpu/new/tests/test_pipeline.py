@@ -51,10 +51,10 @@ TRUTH_CUES = [("こんにちは", 1.00, 2.00), ("はい", 2.40, 2.80), ("そう�
               ("うん", 6.52, 6.70), ("ありがとう", 9.00, 10.00)]
 
 
-def make_audio(path, extra=()):
+def make_audio(path, extra=(), truth=None):
     t = np.arange(int(SR * 12.0)) / SR
     y = np.random.default_rng(0).normal(0, 1e-4, len(t))
-    for _, s, e in list(TRUTH_CUES) + list(extra):
+    for _, s, e in list(TRUTH_CUES if truth is None else truth) + list(extra):
         m = (t >= s) & (t < e)
         y[m] += 0.2 * np.sin(2 * np.pi * 220 * t[m]) + 0.1 * np.sin(2 * np.pi * 440 * t[m])
     sf.write(path, y.astype(np.float32), SR)
@@ -64,8 +64,10 @@ class FakeEngine:
     """按 TRUTH_CUES 在文本里顺序找到每一句，逐字均匀给时间，模拟真实对齐器的输出。"""
     can_transcribe = True
 
-    def __init__(self, shift=0.0, drop=(), unk=(), extra_heard=()):
+    def __init__(self, shift=0.0, drop=(), unk=(), extra_heard=(), truth=None, skip_chars=""):
         self.shift, self.drop, self.unk, self.extra = shift, set(drop), set(unk), list(extra_heard)
+        self.truth = list(TRUTH_CUES if truth is None else truth)
+        self.skip_chars = skip_chars          # 模拟 Cohere 不给时间的罕用字
         self.last_error = None
         self.calls = []
 
@@ -78,7 +80,7 @@ class FakeEngine:
     def align(self, audio, sr, text, lang):
         self.calls.append(text)
         pieces, pos = [], 0
-        for n, (t, s, e) in enumerate(TRUTH_CUES):
+        for n, (t, s, e) in enumerate(self.truth):
             j = text.find(t, pos)
             if j < 0:
                 continue
@@ -90,21 +92,24 @@ class FakeEngine:
                 continue
             step = (e - s) / len(t)
             for i, ch in enumerate(t):
+                if ch in self.skip_chars:
+                    continue
                 pieces.append(Piece(ch, s + i * step + self.shift, s + (i + 1) * step + self.shift))
         return pieces
 
     def transcribe(self, audio, sr, lang):
-        return [Piece(t, s, e) for t, s, e in TRUTH_CUES + self.extra]
+        return [Piece(t, s, e) for t, s, e in self.truth + self.extra]
 
 
-def run(tmp, *extra_args, engine=None, cross=None, asr=None, audio_extra=()):
+def run(tmp, *extra_args, engine=None, cross=None, asr=None, audio_extra=(), srt_text=None, truth=None):
     tmp = Path(tmp)
     wav, srt, out = tmp / "ep01.wav", tmp / "ep01.srt", tmp / "out" / "ep01_new.srt"
-    make_audio(wav, audio_extra)
-    srt.write_bytes(SRT.replace("\n", "\r\n").encode("cp932"))      # 源字幕故意用 Shift-JIS + CRLF
+    make_audio(wav, audio_extra, truth)
+    text = SRT if srt_text is None else srt_text
+    srt.write_bytes(text.replace("\n", "\r\n").encode("cp932" if srt_text is None else "utf-8"))  # 默认 Shift-JIS + CRLF
     a = align_new.parse_args(["--audio", str(wav), "--srt", str(srt), "--out", str(out), *extra_args])
     job = {"episode": "-", "audio": a.audio, "srt": a.srt, "out": a.out}
-    rep = align_new.run_episode(job, a, engine or FakeEngine(), cross, asr)
+    rep = align_new.run_episode(job, a, engine or FakeEngine(truth=truth), cross, asr)
     align_new.write_reports(rep, a)
     cues, problems = core.read_srt(out)
     assert not problems
@@ -278,6 +283,105 @@ def test_batch_main_resume():
             engines.make = saved
         assert sorted(p.name for p in sd.iterdir()) == ["#1_セリフ.srt", "#2_セリフ.srt"], "源目录不能多出或被改文件"
         assert (sd / "#1_セリフ.srt").read_text(encoding="utf-8") == SRT
+
+
+def srt_of(rows):
+    return "\n".join(f"{i}\n{core.fmt_ts(int(s * 1000))} --> {core.fmt_ts(int(e * 1000))}\n{t}\n"
+                     for i, (t, s, e) in enumerate(rows, 1))
+
+
+ORDER_TRUTH = [("はい", 1.0, 1.4), ("こんにちは", 2.0, 3.0), ("ありがとう", 5.0, 6.0)]
+# 源字幕文件顺序把「こんにちは」放在前面，但旧轴时间是对的（声音里「はい」在前）
+ORDER_SRT = srt_of([("こんにちは", 2.1, 3.1), ("はい", 1.1, 1.5), ("ありがとう", 5.1, 6.1)])
+
+
+def test_order_inversion_resolved_by_asr():
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, cues, _ = run(tmp, srt_text=ORDER_SRT, truth=ORDER_TRUTH, asr=FakeEngine(truth=ORDER_TRUTH))
+        assert [c.lines for c in cues] == [["こんにちは"], ["はい"], ["ありがとう"]], "条目顺序不动"
+        assert (cues[0].start, cues[1].start) == (2000, 1000), [(c.start, c.end) for c in cues]
+        f1 = [f for f in rep["cues"][0]["flags"] if f.startswith("ORDER_MISMATCH")]
+        assert f1 and "已按声音顺序对齐" in f1[0], rep["cues"][0]["flags"]
+        assert rep["status"] == "needs_review" and rep["source_order_issues"][0]["decision"] == "time"
+
+
+def test_order_inversion_without_asr_is_flagged():
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, _, _ = run(tmp, srt_text=ORDER_SRT, truth=ORDER_TRUTH)
+        f1 = [f for f in rep["cues"][0]["flags"] if f.startswith("ORDER_MISMATCH")]
+        assert f1 and "--order time" in f1[0], rep["cues"][0]["flags"]
+        (Path(tmp) / "b").mkdir()
+        _, cues2, _ = run(Path(tmp) / "b", "--order", "time", srt_text=ORDER_SRT, truth=ORDER_TRUTH)
+        assert (cues2[0].start, cues2[1].start) == (2000, 1000)
+
+
+def test_small_old_timing_jitter_is_not_an_order_problem():
+    truth = [("こんにちは", 1.0, 2.0), ("はい", 2.4, 2.8), ("ありがとう", 5.0, 6.0)]
+    srt = srt_of([("こんにちは", 1.0, 2.0), ("はい", 0.95, 1.4), ("ありがとう", 5.0, 6.0)])   # 旧轴颠倒 50ms
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, cues, _ = run(tmp, srt_text=srt, truth=truth, asr=FakeEngine(truth=truth))
+        assert not rep["source_order_issues"]
+        assert rep["validators"]["ok"], rep["validators"]["check_delivery"]
+        assert rep["status"] == "passed", [(c["id"], c["flags"]) for c in rep["cues"] if c["flags"]]
+
+
+KANJI_TRUTH = [("呪いは解ける", 1.0, 2.4), ("ありがとう", 3.0, 4.0)]
+KANJI_SRT = srt_of([("呪いは解ける", 1.1, 2.5), ("ありがとう", 3.1, 4.1)])
+
+
+def test_unknown_kanji_at_start_is_estimated_from_energy():
+    with tempfile.TemporaryDirectory() as tmp:
+        eng = FakeEngine(truth=KANJI_TRUTH, skip_chars="呪")
+        rep, cues, _ = run(tmp, srt_text=KANJI_SRT, truth=KANJI_TRUTH, engine=eng)
+        assert abs(cues[0].start - 1000) <= 20, cues[0].start
+        c1 = rep["cues"][0]
+        assert any(f.startswith("EDGE_ESTIMATED") for f in c1["flags"]), c1
+        assert any("提前了" in x for x in c1["info"]), c1["info"]
+
+
+def test_unknown_kanji_respelled_with_reading():
+    class RespellFake(FakeEngine):
+        def respell(self, text, lang):
+            if "呪い" in text:
+                return text.replace("呪い", "のろい"), [("呪い", "のろい")], set()
+            return text, [], set()
+    truth = [("のろいは解ける", 1.0, 2.4), ("ありがとう", 3.0, 4.0)]
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, cues, out = run(tmp, srt_text=KANJI_SRT, truth=truth, engine=RespellFake(truth=truth))
+        assert cues[0].lines == ["呪いは解ける"], "字幕文字不变"
+        assert cues[0].start == 1000 and not rep["cues"][0]["flags"], rep["cues"][0]
+        assert any("呪い→のろい" in x for x in rep["cues"][0]["info"])
+        assert rep["status"] == "passed"
+
+
+def test_english_density_and_moved_far():
+    truth = [("Hello there.", 1.0, 2.0), ("Dunk her!", 3.0, 6.0), ("See you.", 7.0, 8.0)]
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, _, _ = run(tmp, "--lang", "en", srt_text=srt_of(truth), truth=truth)
+        flags = rep["cues"][1]["flags"]
+        assert any(f.startswith("DENSITY_LOW") for f in flags), flags
+    truth = [("こんにちは", 1.0, 2.0), ("はい", 6.0, 6.5), ("ありがとう", 7.0, 8.0)]
+    old = srt_of([("こんにちは", 1.0, 2.0), ("はい", 2.5, 3.0), ("ありがとう", 7.0, 8.0)])    # 第 2 条旧轴差 3.5 秒
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, _, _ = run(tmp, srt_text=old, truth=truth)
+        assert any(f.startswith("MOVED_FAR") for f in rep["cues"][1]["flags"]), rep["cues"][1]
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, _, _ = run(tmp, srt_text=old, truth=truth, asr=FakeEngine(truth=truth))
+        assert not rep["cues"][1]["flags"] and any("听写确认" in x for x in rep["cues"][1]["info"]), rep["cues"][1]
+
+
+def test_batch_names_with_dialogue_numbers():
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp)
+        vd, sd = base / "vocal" / "剧", base / "subtitle(no alignment)" / "剧"
+        vd.mkdir(parents=True)
+        sd.mkdir(parents=True)
+        for n, line in ((7, "2028年の約束"), (15, "私と離婚したいの？"), (31, "あの波は15メートル以上あるな")):
+            (vd / f"SGR_{n:02d}-48000Hz_24bit納品書き出し.wav").write_bytes(b"")
+            (sd / f"{n}.{line}.srt").write_text("", encoding="utf-8")
+        jobs = align_new.build_jobs(align_new.parse_args(["--show", "剧", "--base", str(base)]))
+        assert [(j["episode"], Path(j["srt"]).name.split(".")[0]) for j in jobs] == [("07", "7"), ("15", "15"), ("31", "31")]
+        assert all(Path(j["audio"][0]).name.startswith(f"SGR_{j['episode']}") for j in jobs)
 
 if __name__ == "__main__":
     failed = 0

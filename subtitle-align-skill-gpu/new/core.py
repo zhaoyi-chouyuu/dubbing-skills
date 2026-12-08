@@ -172,20 +172,40 @@ class Piece:
     wildcard: bool = False          # MFA 的 <unk>：不知道是哪几个字，只知道位置
 
 
+def _hyp_chars(p: Piece) -> str:
+    """一个对齐单位在比较形式下的字。通配单位、只有乱码（\ufffd）或空白的单位记为一个 \0。"""
+    if p.wildcard:
+        return "\0"
+    norm = unicodedata.normalize("NFKC", p.text).lower()
+    out, prev_bad = [], False
+    for ch in norm:
+        if ch == "\ufffd":
+            if not prev_bad:
+                out.append("\0")
+            prev_bad = True
+        elif unicodedata.category(ch)[0] in "LN":
+            out.append(ch)
+            prev_bad = False
+    if not out and not norm.strip():
+        return "\0"            # 空单位（如被拆成字节的罕用字）：位置信息仍然有用
+    return "".join(out)
+
+
 def map_pieces(at: AlignText, pieces: list[Piece]):
     """把对齐单位映射回每条字幕。
 
-    原文和对齐结果都转成 comparable() 形式，用 difflib 做字符级匹配：
-    相同的字直接拿时间；<unk> 这类通配单位按位置分给对不上的原文字。
-    返回 (per_cue, stats)，per_cue[pos] = dict(start, end, covered, total, edges, internal_gap)，
-    start/end 为毫秒；covered 是直接匹配上的字数，timed 是拿到时间的字数（含按通配单位估计的），
-    edges 表示首字和末字都拿到了时间。
+    原文和对齐结果都转成 comparable() 形式，用 difflib 做字符级匹配：相同的字直接拿时间；
+    替换段（含 <unk>、乱码、空单位这类通配）按位置比例分时间，所以多个通配单位合起来对应一个字时，
+    这个字拿到的是从第一个到最后一个单位的完整区间。
+    返回 (per_cue, stats)，per_cue[pos] = dict(start, end, covered, timed, total, edges,
+    missing_head, missing_tail, internal_gap)：start/end 为毫秒；covered 是直接匹配上的字数，
+    timed 是拿到时间的字数；missing_head / missing_tail 是开头 / 结尾连续没拿到时间的字数。
     """
     ref = at.target
     hyp_chars: list[str] = []
     hyp_times: list[tuple[float, float]] = []
     for p in pieces:
-        t = "\0" if p.wildcard else comparable(p.text)
+        t = _hyp_chars(p)
         hyp_chars.extend(t)
         hyp_times.extend([(p.start, p.end)] * len(t))
     hyp = "".join(hyp_chars)
@@ -196,27 +216,68 @@ def map_pieces(at: AlignText, pieces: list[Piece]):
         if op == "equal":
             for k in range(b - a):
                 at_time[a + k], direct[a + k] = hyp_times[c + k], True
-        elif op == "replace" and "\0" in hyp[c:d]:
-            for k in range(b - a):
-                at_time[a + k] = hyp_times[c + k * (d - c) // (b - a)]
+        elif op == "replace":
+            n_ref, n_hyp = b - a, d - c
+            if "\0" not in hyp[c:d] and (n_hyp > 3 * n_ref + 4 or n_ref > 3 * n_hyp + 4):
+                continue            # 大段对不上：不硬分时间
+            for k in range(n_ref):
+                lo = c + (k * n_hyp) // n_ref
+                hi = max(lo, c + ((k + 1) * n_hyp) // n_ref - 1)
+                at_time[a + k] = (hyp_times[lo][0], hyp_times[hi][1])
     per_cue: dict[int, dict] = {}
     for pos, (a, b) in at.cue_ranges.items():
         hits = [at_time[i] for i in range(a, b) if at_time[i] is not None]
         covered = sum(direct[a:b])
+        head = next((i - a for i in range(a, b) if at_time[i] is not None), b - a)
+        tail = next((b - 1 - i for i in range(b - 1, a - 1, -1) if at_time[i] is not None), b - a)
         if not hits:
             per_cue[pos] = dict(start=None, end=None, covered=0, timed=0, total=b - a, edges=False,
-                                internal_gap=0.0)
+                                missing_head=b - a, missing_tail=b - a, internal_gap=0.0)
             continue
         uniq = sorted(set(hits))
         gap = max((uniq[k + 1][0] - uniq[k][1] for k in range(len(uniq) - 1)), default=0.0)
         per_cue[pos] = dict(start=int(round(min(h[0] for h in hits) * 1000)),
                             end=int(round(max(h[1] for h in hits) * 1000)),
                             covered=covered, timed=len(hits), total=b - a,
-                            edges=at_time[a] is not None and at_time[b - 1] is not None,
+                            edges=head == 0 and tail == 0, missing_head=head, missing_tail=tail,
                             internal_gap=round(max(gap, 0.0), 3))
     stats = dict(pieces=len(pieces), matched_chars=sum(direct), total_chars=len(ref),
                  unmatched_pieces_chars=len(hyp) - sum(direct))
     return per_cue, stats
+
+
+def respell_text(text: str, bad: set[str], reader) -> tuple[str, list[tuple[str, str]]]:
+    """对齐器分词器不认识的字（bad），连同所在的词换成平假名读音，只给对齐器看，字幕本身不改。
+
+    reader(text) 返回 [(原文片段, 读音)]，片段拼起来必须等于原文，否则不替换。
+    返回 (送去对齐的文字, [(原词, 读音)])。
+    """
+    if not bad or reader is None or not any(ch in bad for ch in text):
+        return text, []
+    try:
+        segs = reader(text)
+    except Exception:  # noqa: BLE001 —— 读音只是辅助，失败就照原文对齐
+        return text, []
+    if "".join(o for o, _ in segs) != text:
+        return text, []
+    out, changes = [], []
+    for orig, kana in segs:
+        if any(ch in bad for ch in orig) and kana and not any(ch in bad for ch in kana):
+            out.append(kana)
+            changes.append((orig, kana))
+        else:
+            out.append(orig)
+    return "".join(out), changes
+
+
+def kakasi_reader():
+    """pykakasi 的读音函数；没装 pykakasi 时返回 None。"""
+    try:
+        import pykakasi
+    except ImportError:
+        return None
+    kks = pykakasi.kakasi()
+    return lambda text: [(item["orig"], item["hira"]) for item in kks.convert(text)]
 
 
 # ---------------------------------------------------------------- 时间规则
@@ -394,6 +455,82 @@ def estimate_offset(en: Energy, cues: list[tuple[int, int]], max_shift_ms: int =
     zero = float(corr[0])
     gain = (float(vals.max()) - zero) / (abs(zero) + 1e-9)
     return best * 10, round(gain, 3)
+
+
+def voiced_onset_before(en: Energy, t_ms: int, limit_ms: int, max_dip_ms: int = 60) -> int:
+    """从 t_ms 往前沿着有声帧找这段声音的起点，最远到 limit_ms；遇到 max_dip_ms 以上的无声就停。"""
+    voiced = en.db > en.thresh
+    onset, dip = t_ms, 0
+    i = min(len(voiced), t_ms // 10) - 1
+    lo = max(0, limit_ms // 10)
+    while i >= lo:
+        if voiced[i]:
+            onset, dip = i * 10, 0
+        else:
+            dip += 10
+            if dip >= max_dip_ms:
+                break
+        i -= 1
+    return onset
+
+
+def voiced_offset_after(en: Energy, t_ms: int, limit_ms: int, max_dip_ms: int = 60) -> int:
+    """从 t_ms 往后沿着有声帧找这段声音的终点，最远到 limit_ms。"""
+    voiced = en.db > en.thresh
+    offset, dip = t_ms, 0
+    i = max(0, t_ms // 10)
+    hi = min(len(voiced), limit_ms // 10)
+    while i < hi:
+        if voiced[i]:
+            offset, dip = (i + 1) * 10, 0
+        else:
+            dip += 10
+            if dip >= max_dip_ms:
+                break
+        i += 1
+    return offset
+
+
+# ---------------------------------------------------------------- 源字幕顺序
+
+def order_segments(starts: list[int], tol: int = 300) -> list[tuple[int, int]]:
+    """找出文件顺序和旧轴时间顺序不一致的区段，返回下标闭区间 [(i, j)]。
+
+    只有颠倒幅度至少 tol 毫秒的区段才算，旧轴的小误差造成的轻微颠倒不算。
+    """
+    n = len(starts)
+    order = sorted(range(n), key=lambda i: (starts[i], i))
+    segs, seg_start, seen_max = [], None, -1
+    for pos in range(n):
+        seen_max = max(seen_max, order[pos])
+        if order[pos] != pos and seg_start is None:
+            seg_start = pos
+        if seg_start is not None and seen_max == pos:
+            segs.append((seg_start, pos))
+            seg_start = None
+    out = []
+    for i, j in segs:
+        worst = max(starts[p] - min(starts[p + 1: j + 1]) for p in range(i, j))
+        if worst >= tol:
+            out.append((i, j))
+    return out
+
+
+def neutral_timing_copy(text: str) -> str:
+    """验收脚本用的源字幕副本：文字逐字不变，序号重排成 1..N，时间码换成递增的占位值。
+
+    验收只拿源字幕比对条数和文字；源字幕自己的时间乱序（旧轴常见）不应让验收脚本读不进去。
+    """
+    out, n = [], 0
+    for ln in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if TS_RE.match(ln):
+            n += 1
+            if out and out[-1].strip().isdigit():
+                out[-1] = str(n)
+            out.append(f"{fmt_ts(n * 2000)} --> {fmt_ts(n * 2000 + 1000)}")
+        else:
+            out.append(ln)
+    return "\n".join(out)
 
 
 # ---------------------------------------------------------------- 杂项

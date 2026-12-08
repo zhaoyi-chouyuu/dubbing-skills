@@ -11,11 +11,12 @@ import os
 import shutil
 import subprocess
 import tempfile
+import unicodedata
 from pathlib import Path
 
 import numpy as np
 
-from core import Piece
+from core import Piece, kakasi_reader, respell_text
 
 MODEL_DIRS = {
     "cohere": os.environ.get("COHERE_MODEL_DIR", "/mnt/e/AI_Models/cohere-transcribe-2.0"),
@@ -66,10 +67,43 @@ class CohereEngine:
         self.versions = {"transformers": transformers.__version__, "torch": torch.__version__}
         self.last_error = None
         self.last_unaligned: list = []
+        self.reader = kakasi_reader()
+        self._bad_cache: dict[str, bool] = {}
 
     def describe(self) -> str:
         label = "Cohere Transcribe 2.0 Nano" if self.name == "cohere-nano" else "Cohere Transcribe 2.0 (2B)"
-        return f"{label} | {self.model_dir} | {self.device} | transformers {self.versions['transformers']}"
+        reading = "罕用字按读音对齐（pykakasi）" if self.reader else "未装 pykakasi，罕用字只能按声音能量估计"
+        return f"{label} | {self.model_dir} | {self.device} | transformers {self.versions['transformers']} | {reading}"
+
+    def bad_chars(self, text: str) -> set[str]:
+        """分词器不认识、只能拆成字节的字（如 呪、嘘）。对齐结果里不会有这些字的时间。"""
+        tok = getattr(self.processor, "tokenizer", None)
+        if tok is None:
+            return set()
+        bad = set()
+        for ch in set(text):
+            if ord(ch) < 128 or unicodedata.category(ch)[0] not in "LN":
+                continue
+            if ch not in self._bad_cache:
+                try:
+                    ids = tok.encode(ch, add_special_tokens=False)
+                    parts = [tok.decode([i]) for i in ids]
+                    forms = {ch, unicodedata.normalize("NFKC", ch)}
+                    self._bad_cache[ch] = (any("\ufffd" in x for x in parts)
+                                           or not any(f in x for f in forms for x in parts))
+                except Exception:  # noqa: BLE001 —— 检测不了就当认识
+                    self._bad_cache[ch] = False
+            if self._bad_cache[ch]:
+                bad.add(ch)
+        return bad
+
+    def respell(self, text: str, lang: str) -> tuple[str, list[tuple[str, str]], set[str]]:
+        """把含分词器不认识的字的词换成读音（只用于日语）。返回 (送去对齐的文字, 替换清单, 仍然不认识的字)。"""
+        bad = self.bad_chars(text)
+        if not bad:
+            return text, [], set()
+        new, changes = respell_text(text, bad, self.reader) if lang == "ja" else (text, [])
+        return new, changes, self.bad_chars(new)
 
     def _inputs(self, audio: np.ndarray, lang: str, **kw):
         return self.processor.apply_transcription_request(audio, language=lang, **kw).to(
@@ -87,7 +121,7 @@ class CohereEngine:
         res = res[0] if isinstance(res, list) else res
         self.last_error = res.get("alignment_error")
         self.last_unaligned = list(res.get("unaligned_words") or [])
-        return [Piece(str(c["text"]), float(c["timestamp"][0]), float(c["timestamp"][1])) for c in res["chunks"]]
+        return _pieces(res["chunks"])
 
     def transcribe(self, audio: np.ndarray, sr: int, lang: str) -> list[Piece]:
         """逐字听写（verbatim）加 10ms 时间戳，只用于 QC。"""
@@ -99,6 +133,22 @@ class CohereEngine:
                                                    language=lang, audio_chunk_index=inputs.get("audio_chunk_index"))
         res = res[0] if isinstance(res, list) else res
         return [Piece(str(c["text"]), float(c["timestamp"][0]), float(c["timestamp"][1])) for c in res["chunks"]]
+
+
+def _pieces(chunks) -> list[Piece]:
+    """Cohere 的对齐结果转成 Piece。只有空白或乱码的单位（字节拆分的罕用字）当通配，相邻的合并成一个。"""
+    out: list[Piece] = []
+    for c in chunks:
+        text = str(c.get("text") or "")
+        s, e = float(c["timestamp"][0]), float(c["timestamp"][1])
+        junk = not text.replace("\ufffd", "").strip()
+        if junk and out and out[-1].wildcard:
+            out[-1] = Piece(out[-1].text, out[-1].start, e, True)
+        elif junk:
+            out.append(Piece("", s, e, True))
+        else:
+            out.append(Piece(text, s, e))
+    return out
 
     def free(self):
         if self.device == "cuda":

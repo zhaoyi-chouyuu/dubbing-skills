@@ -157,6 +157,63 @@ def test_energy_and_offset():
     assert abs(off - 1500) <= 20, off
 
 
+
+def test_map_byte_split_char_becomes_wildcard():
+    """Cohere 把罕用字拆成字节时，返回的是乱码或空单位：按位置把它们的时间给那个字。"""
+    at = core.build_align_text([(0, "呪いは"), (1, "解ける")], "ja")
+    pieces = [core.Piece("\ufffd", 1.0, 1.1), core.Piece("", 1.1, 1.3), core.Piece("い", 1.3, 1.45),
+              core.Piece("は", 1.45, 1.6), core.Piece("解", 2.0, 2.2), core.Piece("け", 2.2, 2.3),
+              core.Piece("る", 2.3, 2.5)]
+    pc, _ = core.map_pieces(at, pieces)
+    assert (pc[0]["start"], pc[0]["end"]) == (1000, 1600), pc[0]
+    assert pc[0]["edges"] and pc[0]["missing_head"] == 0 and pc[0]["covered"] == 2 and pc[0]["timed"] == 3
+
+
+def test_map_reports_missing_head_and_tail():
+    at = core.build_align_text([(0, "呪いは"), (1, "解ける嘘")], "ja")
+    pieces = [core.Piece(ch, t, t + 0.1) for ch, t in [("い", 1.3), ("は", 1.4), ("解", 2.0), ("け", 2.1), ("る", 2.2)]]
+    pc, _ = core.map_pieces(at, pieces)
+    assert pc[0]["start"] == 1300 and pc[0]["missing_head"] == 1 and pc[0]["missing_tail"] == 0
+    assert pc[1]["end"] == 2300 and pc[1]["missing_tail"] == 1 and not pc[1]["edges"]
+
+
+def test_respell_only_words_with_unknown_chars():
+    reader = lambda t: [("呪い", "のろい"), ("は", "は"), ("解け", "とけ"), ("る", "る")]  # noqa: E731
+    assert core.respell_text("呪いは解ける", {"呪"}, reader) == ("のろいは解ける", [("呪い", "のろい")])
+    assert core.respell_text("呪いは解ける", set(), reader)[0] == "呪いは解ける"
+    assert core.respell_text("呪いは解ける", {"呪"}, None)[0] == "呪いは解ける"
+    assert core.respell_text("呪いは解ける", {"呪"}, lambda t: [("呪", "x")])[0] == "呪いは解ける", "拼不回原文就不换"
+    if core.kakasi_reader():
+        new, changes = core.respell_text("嘘をつくな！", {"嘘"}, core.kakasi_reader())
+        assert new == "うそをつくな！" and changes == [("嘘", "うそ")], (new, changes)
+
+
+def test_voiced_edges_from_energy():
+    db = np.full(300, -80.0)
+    db[100:180] = -20.0          # 1.00–1.80 秒有声
+    db[183:220] = -20.0          # 30ms 的小停顿后继续
+    en = core.Energy(db, -80.0, -50.0)
+    assert core.voiced_onset_before(en, 1300, 900) == 1000
+    assert core.voiced_onset_before(en, 1300, 1200) == 1200, "不越过下限"
+    assert core.voiced_offset_after(en, 1500, 2600) == 2200, "跨过 30ms 小停顿"
+    assert core.voiced_offset_after(en, 2400, 2600) == 2400, "后面没声音就不动"
+
+
+def test_order_segments():
+    assert core.order_segments([0, 5000, 3000, 8000]) == [(1, 2)]
+    assert core.order_segments([0, 1000, 900, 3000]) == [], "100ms 的颠倒当作旧轴误差"
+    assert core.order_segments([5000, 1000, 2000, 9000]) == [(0, 2)]
+    assert core.order_segments([0, 1000, 2000]) == []
+
+
+def test_neutral_timing_copy_keeps_text():
+    src = "3\r\n00:00:05,000 --> 00:00:06,000\r\nデューク\r\n\r\n7\r\n00:00:01,000 --> 00:00:02,000\r\n- はい\r\n- うん  \r\n"
+    out = core.neutral_timing_copy(src)
+    lines = out.split("\n")
+    assert lines[0] == "1" and lines[4] == "2"
+    assert lines[1] == "00:00:02,000 --> 00:00:03,000" and lines[5] == "00:00:04,000 --> 00:00:05,000"
+    assert lines[2] == "デューク" and lines[6:8] == ["- はい", "- うん  "], "文字逐字不变（含行尾空格）"
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in list(globals().items()):

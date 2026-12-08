@@ -2,7 +2,7 @@
 name: subtitle-align-skill-gpu
 description: Align subtitle timecodes to dubbing audio (Japanese first; English, Chinese and Korean also work) while keeping every subtitle's text, line breaks, count and order unchanged, and produce per-episode SRT plus QC reports. Default is the new version (Cohere Transcribe 2.0 forced alignment, Nano for low VRAM, MFA as the lightweight fallback). The traditional DeepSeek V26 Whisper/Qwen workflow runs only when the user asks for 传统版, V26, Whisper or Qwen.
 metadata:
-  version: new-1.0-2026-12-08 (traditional V26-2026-11-11)
+  version: new-1.1-2026-12-08 (traditional V26-2026-11-11)
 ---
 
 # 字幕对齐：新版（Cohere / MFA，默认）+ 传统版（Whisper / Qwen）
@@ -35,6 +35,7 @@ metadata:
 环境（都在 WSL，不碰传统版的 `stable-ai` 环境）：
 - Python：`~/miniconda/envs/cohere-asr/bin/python`。新版所有脚本都用它跑，`--engine mfa` 也一样，脚本会自己去调用 mfa 环境里的命令。
 - 模型：`E:\AI_Models\cohere-transcribe-2.0`（2B，约 4–5GB 显存）、`E:\AI_Models\cohere-transcribe-2.0-nano`（约 1–2GB）。MFA 在 `~/miniconda/envs/mfa`，日语模型是 `japanese_mfa`，只用 CPU。
+- cohere-asr 里要装 `pykakasi`：Cohere 不认识的罕用汉字（呪、嘘等）靠它换成读音再对齐。`check_env_new.sh` 会检查。
 
 ```bash
 SK=/mnt/c/Users/zhao-/.claude/skills/subtitle-align-skill-gpu
@@ -47,14 +48,18 @@ $PY $SK/new/align_new.py --audio 01.wav --srt 01.srt --out /mnt/e/短剧配音�
 # 整部剧：按 E:\短剧配音字幕对齐 的目录规范自动配对，模型只加载一次，可断点续跑
 $PY $SK/new/align_new.py --show 剧名 [--episodes 1-10] [--screen-ids 16:1]
 
-# 显存不够 / 轻量；要更稳时加交叉检查和听写检查
-... --engine cohere-nano    ... --engine mfa    ... --cross-check mfa --qc-asr
+# 显存不够 / 轻量；要更稳时加交叉检查。听写检查 Cohere 默认开（--no-qc-asr 关掉）
+... --engine cohere-nano    ... --engine mfa    ... --cross-check mfa
 ```
 
 步骤：
-1. 确认范围和素材配对；画面字用 `--screen-ids` 排除（单集写编号，批量写 `集:编号`）。跑 `check_env_new.sh`。
+1. 确认范围和素材配对；画面字用 `--screen-ids` 排除（单集写编号，批量写 `集:编号`）。跑 `check_env_new.sh`。批量模式会打印音频和字幕各按哪条规则认集数，核对一下。
 2. 运行 `align_new.py`。每集输出成品 SRT，以及 `qc_reports/` 下的 `_QC.md`（给人看）和 `_QC.json`。两个验收脚本已自动跑过，结果写在 QC 里。
-3. 读每集 `_QC.md`。结论为「通过」的可以交付。结论为「需要复核」的，按 [新版完整流程](references/new-workflow.md) 里的 QC 标记表逐条处理：画面字补进 `--screen-ids` 后重跑；文字和声音对不上的报告给用户，不擅自改字；对齐器之间有分歧的，听过以后再定。
+3. 读每集 `_QC.md`。结论为「通过」的可以交付。结论为「需要复核」的，按 [新版完整流程](references/new-workflow.md) 里的 QC 标记表逐条处理：
+   - 画面字补进 `--screen-ids` 后重跑。
+   - 文字和声音对不上的报告给用户，不擅自改字。
+   - 源字幕条目顺序和声音相反（ORDER_MISMATCH）的报告给用户，由用户决定要不要调顺序。
+   - 对齐器之间有分歧的，听过以后再定。
 4. 交付：逐集 SRT、QC 报告、未解决项清单，并写明实际用的对齐器和参数。
 
 批量 3 集以上或预计超过 10 分钟时，在 Claude Code 里用 PowerShell 工具执行 `wsl -e bash -lc "..."`，以 `run_in_background: true` 启动，结束时会自动通知，不要用 sleep 轮询。中途看进度读 `output/<剧名>/.progress_new.json`。显存不足时先关掉占用显卡的程序，再改用 `--engine cohere-nano`，不要悄悄退到 CPU。
