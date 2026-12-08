@@ -1,0 +1,170 @@
+# -*- coding: utf-8 -*-
+"""新版纯逻辑的离线测试：不需要 GPU、模型或网络。
+
+运行：python new/tests/test_core.py
+"""
+import sys
+import tempfile
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import core  # noqa: E402
+
+SRT = """1
+00:00:01,000 --> 00:00:02,500
+- 五年ぶりね
+- ええ
+
+2
+00:00:03,000 --> 00:00:04,000
+（母親似だって
+言われるの）
+
+3
+00:00:05,000 --> 00:00:05,200
+うん
+
+"""
+
+
+def test_roundtrip_keeps_text_exactly():
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "a.srt"
+        p.write_text(SRT.replace("\n", "\r\n"), encoding="cp932")
+        cues, problems = core.read_srt(p)
+        assert not problems, problems
+        assert [c.lines for c in cues] == [["- 五年ぶりね", "- ええ"], ["（母親似だって", "言われるの）"], ["うん"]]
+        out = Path(d) / "b.srt"
+        core.write_srt(out, cues)
+        raw = out.read_bytes()
+        assert raw.startswith(b"\xef\xbb\xbf") and b"\r" not in raw
+        again, _ = core.read_srt(out)
+        assert [(c.start, c.end, c.lines) for c in again] == [(c.start, c.end, c.lines) for c in cues]
+
+
+def test_spoken_text():
+    sp = core.spoken_text
+    assert core.comparable(sp(["- 五年ぶりね", "- ええ"], "ja")) == "五年ぶりねええ"
+    # 整条在括号里 = 独白，照念；句中短注记不念
+    assert core.comparable(sp(["（母親似だって", "言われるの）"], "ja")) == "母親似だって言われるの"
+    assert core.comparable(sp(["（笑）そうね"], "ja")) == "そうね"
+    assert core.comparable(sp(["そうね（小声で）"], "ja")) == "そうね"
+    assert core.comparable(sp(["（笑）そうね"], "ja", brackets="keep")) == "笑そうね"
+    # ※ 之后、【】里的是注记
+    assert core.comparable(sp(["神様…", "※漁師"], "ja")) == "神様"
+    assert core.comparable(sp(["【テロップ】カイ！"], "ja")) == "カイ"
+    assert core.comparable(sp(["わーっ！？", "ちょっと〜"], "ja")) == "わーっちょっと"
+    assert sp(["<i>Oh, Coach Hart's", "gonna be mad!</i>"], "en") == "Oh, Coach Hart's gonna be mad!"
+    assert core.comparable("Coach Hart's") == "coachharts"
+    assert core.comparable("ー々ｶﾞ１") == "ー々ガ1"
+
+
+def _at():
+    spoken = [(0, "五年ぶりね"), (1, "母親似だって"), (2, "うん")]
+    return core.build_align_text(spoken)
+
+
+def test_map_token_pieces():
+    at = _at()
+    pieces = [core.Piece(t, s, e) for t, s, e in [
+        ("五", 1.0, 1.2), ("年", 1.2, 1.4), ("ぶり", 1.4, 1.7), ("ね", 1.7, 1.9),
+        ("▁母", 3.0, 3.2), ("親", 3.2, 3.4), ("似", 3.4, 3.5), ("だって", 3.5, 3.9),
+        ("うん", 5.0, 5.3)]]
+    per, stats = core.map_pieces(at, pieces)
+    assert per[0]["start"] == 1000 and per[0]["end"] == 1900
+    assert per[1]["start"] == 3000 and per[1]["end"] == 3900
+    assert per[2]["start"] == 5000 and per[2]["end"] == 5300
+    assert stats["matched_chars"] == stats["total_chars"]
+    assert all(per[k]["edges"] for k in per)
+
+
+def test_map_wildcard_and_missing():
+    at = _at()
+    pieces = [core.Piece("<unk>", 1.0, 1.4, wildcard=True), core.Piece("ぶりね", 1.4, 1.9),
+              core.Piece("<unk>", 3.0, 3.4, wildcard=True), core.Piece("だって", 3.5, 3.9)]
+    per, stats = core.map_pieces(at, pieces)
+    assert per[0]["start"] == 1000 and per[0]["end"] == 1900
+    assert per[1]["start"] == 3000 and per[1]["end"] == 3900
+    assert per[2]["start"] is None          # うん 没有任何单位 → 失败，交给 estimate_missing
+    # 通配单位分到的字不算“直接匹配”，但首尾都拿到了时间
+    assert per[1]["covered"] == 3 and per[1]["total"] == 6 and per[1]["edges"]
+
+
+def test_map_global_alignment_skips_missing_middle():
+    at = core.build_align_text([(0, "はい"), (1, "そう" * 40), (2, "はい")])
+    pieces = [core.Piece("はい", 1.0, 1.3), core.Piece("はい", 9.0, 9.3)]
+    per, _ = core.map_pieces(at, pieces)
+    assert per[0]["start"] == 1000 and per[2]["start"] == 9000
+    assert per[1]["start"] is None          # 中间没对上的一条交给 estimate_missing
+
+
+def test_map_tolerates_punctuation_and_spaces():
+    at = core.build_align_text([(0, "Oh, Coach Hart's"), (1, "gonna be mad!")], lang="en")
+    assert at.text == "Oh, Coach Hart's gonna be mad!"
+    pieces = [core.Piece(w, s, e) for w, s, e in [("Oh,", 1, 1.2), ("Coach", 1.3, 1.6), ("Hart's", 1.6, 2.0),
+                                                   ("gonna", 2.1, 2.3), ("be", 2.3, 2.4), ("mad!", 2.4, 2.8)]]
+    per, st = core.map_pieces(at, pieces)
+    assert (per[0]["start"], per[0]["end"], per[1]["start"], per[1]["end"]) == (1000, 2000, 2100, 2800)
+    assert per[0]["edges"] and per[1]["edges"] and st["matched_chars"] == st["total_chars"]
+
+
+def test_rules_gap_min_duration_and_margins():
+    r = core.Rules(min_dur=400, min_gap=33, lead_in=0, lead_out=100)
+    raw = [(1000, 1900), (1950, 2100), (2150, 3000)]
+    out, notes = core.apply_rules(raw, r, audio_ms=10000)
+    for (s, e) in out:
+        assert e - s >= 400
+    for (s1, e1), (s2, e2) in zip(out, out[1:]):
+        assert s2 - e1 >= 33
+        assert s1 < s2
+    # 第一条出点因为后一条太近，只能停在 1950-33
+    assert out[0][1] == 1917
+    assert any(notes[i] for i in notes)
+
+
+def test_rules_overlap_protected_pair():
+    r = core.Rules()
+    raw = [(1000, 2000), (1500, 2500)]
+    out, _ = core.apply_rules(raw, r, 10000, allow_overlap={0})
+    assert out[0][1] > out[1][0]   # 保护的叠说不强行拉开
+
+
+def test_estimate_missing():
+    raw = [(1000, 1900), (None, None), (5000, 5300)]
+    orig = [(1000, 2500), (3000, 4000), (5000, 5200)]
+    out, est = core.estimate_missing(raw, orig)
+    assert est == {1}
+    s, e = out[1]
+    assert 1900 + 33 <= s < e <= 5000 - 33
+
+
+def test_energy_and_offset():
+    sr = 16000
+    y = np.random.default_rng(0).normal(0, 1e-4, sr * 20).astype(np.float32)
+    true = [(2000, 3500), (6000, 8000), (12000, 13000)]
+    for s, e in true:
+        n = (e - s) * sr // 1000
+        y[s * sr // 1000: s * sr // 1000 + n] += 0.2 * np.sin(np.arange(n) * 2 * np.pi * 220 / sr)
+    en = core.analyze_energy(y, sr)
+    regs = core.speech_regions(en)
+    assert len(regs) == 3
+    for (a, b), (s, e) in zip(regs, true):
+        assert abs(a - s) <= 30 and abs(b - e) <= 30
+    shifted = [(s - 1500, e - 1500) for s, e in true]
+    off, gain = core.estimate_offset(en, shifted, max_shift_ms=5000)
+    assert abs(off - 1500) <= 20, off
+
+
+if __name__ == "__main__":
+    fails = 0
+    for name, fn in list(globals().items()):
+        if name.startswith("test_") and callable(fn):
+            try:
+                fn()
+                print("PASS", name)
+            except Exception as exc:  # noqa: BLE001
+                fails += 1
+                print("FAIL", name, repr(exc))
+    sys.exit(1 if fails else 0)
