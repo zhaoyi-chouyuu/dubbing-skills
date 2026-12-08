@@ -255,6 +255,21 @@ def test_snap_loose_end_into_next_head():
     assert out == [(0, 1000), (1200, 2000)], out
 
 
+def test_snap_loose_start_ignores_faint_reverb_on_clean_vocal():
+    # 很干净的干音：底噪 -90dB，整集阈值 -72dB；句间残响 -60dB 会被整集阈值当成有声（第 2 集 #11 第三轮的情况）
+    db = np.full(400, -90.0)
+    db[0:100] = -20.0            # 前一条 0–1.0s
+    db[100:125] = -60.0          # 1.0–1.25s 轻微残响
+    db[125:250] = -20.0          # 这一条 1.25–2.5s
+    en = core.Energy(db, -90.0, -72.0)
+    spans = [(0, 880), (880, 2500)]
+    out, notes = core.snap_to_speech(spans, en, {1}, set())
+    assert out == [(0, 1000), (1250, 2500)], out
+    out, _ = core.snap_to_speech(spans, en, set(), set())
+    assert out == spans, "不是换读音的条目：仍按整集阈值，不动"
+    out, _ = core.snap_to_speech([(0, 600), (880, 2500)], en, {1}, set())
+    assert out == [(0, 600), (1250, 2500)], "前一条的出点离这一条远：不把这段声音算给它"
+
 def test_edge_pauses():
     assert core.edge_pauses(["あ、そういうことか"], "ja") == (True, False)
     assert core.edge_pauses(["呪いは解ける"], "ja") == (False, False)

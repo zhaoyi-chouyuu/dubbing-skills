@@ -51,12 +51,15 @@ TRUTH_CUES = [("こんにちは", 1.00, 2.00), ("はい", 2.40, 2.80), ("そう�
               ("うん", 6.52, 6.70), ("ありがとう", 9.00, 10.00)]
 
 
-def make_audio(path, extra=(), truth=None):
+def make_audio(path, extra=(), truth=None, quiet=()):
     t = np.arange(int(SR * 12.0)) / SR
     y = np.random.default_rng(0).normal(0, 1e-4, len(t))
     for _, s, e in list(TRUTH_CUES if truth is None else truth) + list(extra):
         m = (t >= s) & (t < e)
         y[m] += 0.2 * np.sin(2 * np.pi * 220 * t[m]) + 0.1 * np.sin(2 * np.pi * 440 * t[m])
+    for s, e in quiet:              # 很轻的残响：比说话低约 40dB，但比底噪高
+        m = (t >= s) & (t < e)
+        y[m] += 0.002 * np.sin(2 * np.pi * 220 * t[m])
     sf.write(path, y.astype(np.float32), SR)
 
 
@@ -101,10 +104,11 @@ class FakeEngine:
         return [Piece(t, s, e) for t, s, e in self.truth + self.extra]
 
 
-def run(tmp, *extra_args, engine=None, cross=None, asr=None, audio_extra=(), srt_text=None, truth=None, rescue=None):
+def run(tmp, *extra_args, engine=None, cross=None, asr=None, audio_extra=(), srt_text=None, truth=None, rescue=None,
+        quiet=()):
     tmp = Path(tmp)
     wav, srt, out = tmp / "ep01.wav", tmp / "ep01.srt", tmp / "out" / "ep01_new.srt"
-    make_audio(wav, audio_extra, truth)
+    make_audio(wav, audio_extra, truth, quiet)
     text = SRT if srt_text is None else srt_text
     srt.write_bytes(text.replace("\n", "\r\n").encode("cp932" if srt_text is None else "utf-8"))  # 默认 Shift-JIS + CRLF
     a = align_new.parse_args(["--audio", str(wav), "--srt", str(srt), "--out", str(out), *extra_args])
@@ -403,6 +407,11 @@ def test_respelled_start_moves_off_previous_tail():
         assert any("起声处" in x for x in rep["cues"][1]["info"]), rep["cues"][1]["info"]
         assert any("尾音" in x for x in rep["cues"][0]["info"]), rep["cues"][0]["info"]
         assert rep["status"] == "passed", [(c["id"], c["flags"]) for c in rep["cues"] if c["flags"]]
+    with tempfile.TemporaryDirectory() as tmp:     # 两句之间有很轻的残响（干净干音里常见）
+        rep, cues, _ = run(tmp, srt_text=srt, truth=truth, engine=RespellFake(truth=heard_by_fake),
+                           quiet=[(2.0, 2.3)])
+        assert abs(cues[1].start - 2280) <= 40, (cues[1].start, rep["energy"])
+        assert abs(cues[0].end - 2100) <= 40, (cues[0].start, cues[0].end)
 
 
 def test_asr_compared_by_reading():

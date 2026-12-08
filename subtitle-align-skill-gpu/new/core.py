@@ -524,9 +524,9 @@ def voiced_offset_after(en: Energy, t_ms: int, limit_ms: int, max_dip_ms: int = 
     return offset
 
 
-def silence_runs(en: Energy, a_ms: int, b_ms: int, min_ms: int) -> list[tuple[int, int]]:
-    """[a_ms, b_ms) 里连续无声至少 min_ms 的段（毫秒，左闭右开）。"""
-    voiced = en.db > en.thresh
+def silence_runs(en: Energy, a_ms: int, b_ms: int, min_ms: int, thresh: float | None = None) -> list[tuple[int, int]]:
+    """[a_ms, b_ms) 里连续无声至少 min_ms 的段（毫秒，左闭右开）。thresh 默认用整集的有声阈值。"""
+    voiced = en.db > (en.thresh if thresh is None else thresh)
     lo, hi = max(0, a_ms // 10), min(len(voiced), max(0, b_ms) // 10)
     runs, start = [], None
     for i in range(lo, hi):
@@ -542,15 +542,27 @@ def silence_runs(en: Energy, a_ms: int, b_ms: int, min_ms: int) -> list[tuple[in
     return runs
 
 
+def cue_quiet_threshold(en: Energy, s_ms: int, e_ms: int, rel_db: float = 30.0) -> float:
+    """这一句里比它本身的音量（95 分位）低 rel_db 以上的帧当作静音。
+
+    整集阈值按底噪定：很干净的干音底噪极低，句间轻微的残响也会被算成有声音。
+    换读音、按能量估计过的边界用这个更严的门槛找静音。"""
+    seg = en.db[max(0, s_ms // 10): max(s_ms // 10 + 1, e_ms // 10)]
+    if not len(seg):
+        return en.thresh
+    return max(en.thresh, float(np.percentile(seg, 95)) - rel_db)
+
+
 def snap_to_speech(spans: list, en: Energy, loose_start: set[int], loose_end: set[int],
-                   min_sil: int = 150, min_sil_any: int = 200, max_edge: int = 300):
+                   min_sil: int = 150, min_sil_any: int = 200, max_edge: int = 300, rel_db: float = 30.0):
     """对齐边界落在明显的静音里时，挪到声音的起止处。
 
     spans[i] = (start, end) 毫秒或 (None, None)，按说话顺序。只在两种情况下动：
-    - 入点就在一段至少 min_sil_any 的静音里（任何条目）；
-    - 入点不可靠（loose_start：开头的字换过读音、或对齐器没给时间），入点之后只有不到 max_edge 的声音、
-      接着是至少 min_sil 的静音：这点声音多半是前一条的尾音，入点挪到静音之后的起声处；
-      前一条如果贴着这一条，它的出点改到这段声音结束处（静音开始处）。
+    - 入点就在一段至少 min_sil_any 的静音里（任何条目，按整集阈值判断静音）；
+    - 入点不可靠（loose_start：开头的字换过读音、或对齐器没给时间）：按这一句自己的音量判断静音
+      （cue_quiet_threshold），入点之后只有不到 max_edge 的声音、接着是至少 min_sil 的静音时，
+      这点声音多半是前一条的尾音，入点挪到静音之后的起声处；前一条和这段声音连着的话，
+      它的出点改到这段声音结束处（静音开始处）。
     出点对称处理。字幕里写明开头/结尾有停顿的（如「あ、そうか」）由调用方从 loose 里排除。
     返回 (新 spans, notes)，notes[i] 是说明。
     """
@@ -568,33 +580,49 @@ def snap_to_speech(spans: list, en: Energy, loose_start: set[int], loose_end: se
         s, e = out[i]
         if s is None or e is None or e - s < 300:
             continue
-        runs = silence_runs(en, s, e - 100, min_sil)
-        if runs:
-            r0, r1 = runs[0]
-            lead = r0 - s
-            if r1 < e - 100 and ((lead <= 20 and r1 - r0 >= min_sil_any) or (lead <= max_edge and i in loose_start)):
+        quiet = cue_quiet_threshold(en, s, e, rel_db)
+        # 入点
+        moved = None
+        runs = silence_runs(en, s, e - 100, min_sil_any)
+        if runs and runs[0][0] - s <= 20 and runs[0][1] < e - 100:
+            moved = (runs[0], "入点落在静音里")
+        elif i in loose_start:
+            runs = silence_runs(en, s, e - 100, min_sil, quiet)
+            if runs and runs[0][0] - s <= max_edge and runs[0][1] < e - 100:
+                r0, r1 = runs[0]
+                lead = max(0, r0 - s)
+                moved = (runs[0], "入点落在静音里" if lead <= 20 else f"入点后只有 {lead}ms 声音、接着 {r1 - r0}ms 静音")
                 p = prev_of(i)
-                if lead > 20 and p is not None and out[p][1] >= s - 50 and r0 - out[p][0] >= 200 \
-                        and out[p][1] != r0:
+                # 前一条和这段声音连着（中间没有 60ms 以上的静音）：这段声音是它的尾音
+                if lead > 20 and p is not None and out[p][1] >= s - 150 and r0 - out[p][0] >= 200 \
+                        and out[p][1] != r0 and not silence_runs(en, min(out[p][1], r0), r0, 60, quiet):
                     notes.setdefault(p, []).append(f"后一条开头那段声音其实是这一条的尾音，出点 {out[p][1]}→{r0}ms")
                     out[p] = (out[p][0], r0)
-                what = "入点落在静音里" if lead <= 20 else f"入点后只有 {lead}ms 声音、接着 {r1 - r0}ms 静音"
-                notes.setdefault(i, []).append(f"{what}，入点挪到起声处 {s}→{r1}ms")
-                s = r1
-                out[i] = (s, e)
-        runs = silence_runs(en, s + 100, e, min_sil)
-        if runs:
-            r0, r1 = runs[-1]
-            trail = e - r1
-            if r0 > s + 100 and ((trail <= 20 and r1 - r0 >= min_sil_any) or (trail <= max_edge and i in loose_end)):
+        if moved:
+            (r0, r1), what = moved
+            notes.setdefault(i, []).append(f"{what}，入点挪到起声处 {s}→{r1}ms")
+            s = r1
+            out[i] = (s, e)
+        # 出点
+        moved = None
+        runs = silence_runs(en, s + 100, e, min_sil_any)
+        if runs and e - runs[-1][1] <= 20 and runs[-1][0] > s + 100:
+            moved = (runs[-1], "出点落在静音里")
+        elif i in loose_end:
+            runs = silence_runs(en, s + 100, e, min_sil, quiet)
+            if runs and e - runs[-1][1] <= max_edge and runs[-1][0] > s + 100:
+                r0, r1 = runs[-1]
+                trail = max(0, e - r1)
+                moved = (runs[-1], "出点落在静音里" if trail <= 20 else f"出点前只有 {trail}ms 声音、之前是 {r1 - r0}ms 静音")
                 q = next_of(i)
-                if trail > 20 and q is not None and out[q][0] <= e + 50 and out[q][1] - r1 >= 200 \
-                        and out[q][0] != r1:
+                if trail > 20 and q is not None and out[q][0] <= e + 150 and out[q][1] - r1 >= 200 \
+                        and out[q][0] != r1 and not silence_runs(en, r1, max(out[q][0], r1), 60, quiet):
                     notes.setdefault(q, []).append(f"前一条结尾那段声音其实是这一条的开头，入点 {out[q][0]}→{r1}ms")
                     out[q] = (r1, out[q][1])
-                what = "出点落在静音里" if trail <= 20 else f"出点前只有 {trail}ms 声音、之前是 {r1 - r0}ms 静音"
-                notes.setdefault(i, []).append(f"{what}，出点挪到收声处 {e}→{r0}ms")
-                out[i] = (s, r0)
+        if moved:
+            (r0, r1), what = moved
+            notes.setdefault(i, []).append(f"{what}，出点挪到收声处 {e}→{r0}ms")
+            out[i] = (s, r0)
     return out, notes
 
 
