@@ -12,7 +12,7 @@
   --engine cohere | cohere-nano | mfa      默认 cohere（2B）；显存紧张用 cohere-nano；没 GPU 或要轻量时用 mfa
   --cross-check mfa | cohere-nano          再用第二个对齐器跑一遍，两边差太多的条目标出来复核
   --no-qc-asr                              关掉听写检查（Cohere 默认开：查文字和声音是否一致、漏句、源字幕顺序）
-  --rescue                                 自动重对（默认关）：Cohere 某段和听写对不上时，用 MFA 重对这一段，听写裁定；每次多花约 100 秒
+  --no-rescue                              关掉 MFA 候补（默认开：Cohere 连续几条和听写对不上时，用 MFA 只重对这一段，听写裁定）
   --lang ja                                字幕语言（ja/en/zh/ko/...）
   --screen-ids 3,15                        画面字等不念出来的条目：不进对齐，保留原时间（批量模式写成 集:编号，如 16:1）
   --protected 清单.json                    保护清单（kind=screen 不进对齐；kind=overlap 的相邻两条允许重叠）
@@ -49,6 +49,7 @@ DEFAULT_BASE = "/mnt/e/短剧配音字幕对齐"
 ENGINE_LIMITS = {"cohere": (600, 60, 180), "cohere-nano": (600, 60, 180), "mfa": (240, 30, 90)}
 AUDIO_EXT = {".wav", ".flac", ".mp3", ".m4a", ".mp4", ".mov", ".mkv", ".aac"}
 MOVED_FAR_MS = 2000
+RESCUE_MIN_CHARS = 8          # 整段错位才重对：可疑的几条合计至少这么多字（按读音）
 _INTERJECTION_RE = re.compile(r"[あいうえおぁぃぅぇぉっーんはひふへほわやゃゅょアイウエオァィゥェォッーンハヒフヘホワ]+")
 
 
@@ -71,9 +72,9 @@ def parse_args(argv=None):
     eng.add_argument("--cross-threshold", type=int, default=150, help="交叉检查差异阈值（毫秒，默认 150）")
     eng.add_argument("--qc-asr", action=argparse.BooleanOptionalAction, default=None,
                      help="听写检查：Cohere 默认开；MFA 默认关（MFA 开的话会额外加载 Nano）")
-    eng.add_argument("--rescue", action=argparse.BooleanOptionalAction, default=False,
-                     help="Cohere 某段和听写对不上（多为整段错位）时，自动用 MFA 重对这一段，"
-                          "听写更一致才换（默认关：每次触发多花约 100 秒；需要听写检查和 mfa 环境）")
+    eng.add_argument("--rescue", action=argparse.BooleanOptionalAction, default=True,
+                     help="Cohere 连续几条和听写对不上（整段错位）时，自动用 MFA 只重对这一段，"
+                          "听写更一致才换（默认开；需要听写检查和 mfa 环境）")
     eng.add_argument("--lang", default="ja")
     eng.add_argument("--device", default="cuda")
     eng.add_argument("--max-full-sec", type=float,
@@ -302,19 +303,24 @@ def run_episode(job: dict, a, engine, cross_engine=None, asr_engine=None, rescue
         # Cohere 某段和听写对不上（多为整段对错位）时，用 MFA 重对这一段，听写更一致才换
         rescue_log: list[dict] = []
         if asr is not None and rescue is not None:
-            def mfa_results():
+            def mfa_results(regions):
                 if cross is not None and a.cross_check == "mfa":
                     return cross, cross_notes
                 eng = rescue.get()
                 if eng is None:
-                    warnings.append(f"Cohere 有条目和听写对不上，但 MFA 不可用，没法自动重对：{rescue.error}")
+                    warnings.append(f"Cohere 有一段和听写对不上，但 MFA 不可用，没法自动重对：{rescue.error}")
                     return None
                 try:
-                    alt, _, _, _ = align_with("mfa", eng, y, sr, spoken, seq, original, use_offset, audio_ms,
-                                              trust_old, a)
+                    blocks_ = rescue_blocks(regions, seq, per_cue, audio_ms)
+                    if any(b["end"] - b["start"] > ENGINE_LIMITS["mfa"][0] * 1000 for b in blocks_):
+                        alt, astats, _, _ = align_with("mfa", eng, y, sr, spoken, seq, original, use_offset,
+                                                       audio_ms, trust_old, a)       # 窗口太长：整集按常规分块
+                    else:
+                        alt, astats = align_blocks(eng, y, sr, {k: spoken[k] for k in seq}, blocks_, a.lang)
                 except Exception as e:  # noqa: BLE001 —— 重对只是补救，失败就保留 Cohere 的结果
                     warnings.append(f"MFA 重对失败，保留 Cohere 的结果：{type(e).__name__}: {str(e)[-200:]}")
                     return None
+                warnings.extend(f"MFA 重对：{w}" for w in astats["warnings"])
                 return alt, refine_edges(alt, seq, en, audio_ms)
             rescue_log = rescue_misaligned(a, per_cue, seq, spoken, original, use_offset, asr, trust_old, mfa_results)
             for r in rescue_log:
@@ -603,38 +609,64 @@ def cue_similarity(asr, spans, spoken, lang) -> dict[int, float]:
     return out
 
 
+def rescue_blocks(regions, seq, per_cue, audio_ms, pad=500) -> list[dict]:
+    """MFA 只重对出问题的那一段：窗口从前一条（Cohere 对得好的）的入点到后一条的出点，
+    这两条也一起送进去当上下文和锚点。"""
+    out = []
+    for i0, i1 in regions:
+        lo, hi = max(0, i0 - 1), min(len(seq) - 1, i1 + 1)
+        prev = per_cue.get(seq[lo], {}).get("start") if lo < i0 else None
+        nxt = per_cue.get(seq[hi], {}).get("end") if hi > i1 else None
+        start = max(0, prev - pad) if prev is not None else 0
+        end = min(audio_ms, nxt + pad) if nxt is not None else audio_ms
+        if out and start <= out[-1]["end"]:          # 窗口重叠就合成一次，少启动一次 MFA
+            last = out[-1]
+            last["own"] = last["ctx"] = last["own"] + [k for k in seq[lo:hi + 1] if k not in last["own"]]
+            last["end"] = max(last["end"], end)
+        else:
+            out.append({"own": seq[lo:hi + 1], "ctx": seq[lo:hi + 1], "start": start, "end": end, "mode": "rescue"})
+    return out
+
+
 def rescue_misaligned(a, per_cue, seq, spoken, original, offset_ms, asr, trust_old, get_alt) -> list[dict]:
     """Cohere 某一段和听写对不上（多为整段对错位）时，换成 MFA 这一段的结果，由听写裁定。
 
     可疑条目：听写相似度 < 0.5；比旧轴移动超过 2 秒、相似度又不到 0.8；或者没对上。
-    相邻的可疑条目（中间最多隔 1 条）合成一段；MFA 在这一段和听写的相似度（按字数加权）比 Cohere
-    高 0.2 以上、且至少 0.6，才换成 MFA 的结果；换上来的这段和相邻条时间交叉超过 0.3 秒时，
-    相邻条（每边最多 3 条）也一起换。没有可疑条目时不跑 MFA。
-    get_alt() 返回 (MFA 的 per_cue, 能量补边界的说明) 或 None。
+    相邻的可疑条目（中间最多隔 1 条）合成一段。只有像整段错位的段才重对：至少 2 条可疑、合计至少
+    RESCUE_MIN_CHARS 个字；或者有一条比旧轴移动超过 2 秒、相似度不到 0.5。单独一条对不上的
+    （多为画面字、语气词、文字和声音不一致）只标记，不跑 MFA。
+    MFA 在这一段和听写的相似度（按字数加权）比 Cohere 高 0.2 以上、且至少 0.6，才换成 MFA 的结果；
+    换上来的这段和相邻条时间交叉超过 0.3 秒时，相邻条也一起换。
+    get_alt(段落列表) 返回 (MFA 的 per_cue, 能量补边界的说明) 或 None；段落是 seq 里的 [起, 止] 序号。
     """
     spans = _spans(per_cue, seq)
     ratio = cue_similarity(asr, spans, spoken, a.lang)
-    sus = []
+    key = core.reading_keyer(a.lang)
+    sus, far = [], set()
     for i, k in enumerate(seq):
         if k not in spans:
             sus.append(i)
             continue
         moved = spans[k][0] - (original[k][0] + offset_ms)
+        if trust_old and abs(moved) > MOVED_FAR_MS and ratio[k] < 0.5:
+            far.add(i)
         if ratio[k] < 0.5 or (trust_old and abs(moved) > MOVED_FAR_MS and ratio[k] < 0.8):
             sus.append(i)
-    if not sus:
+    groups: list[list[int]] = []
+    for i in sus:
+        if groups and i - groups[-1][-1] <= 2:
+            groups[-1].append(i)
+        else:
+            groups.append([i])
+    regions = [[g[0], g[-1]] for g in groups
+               if (len(g) >= 2 and sum(len(key(spoken[seq[i]])) for i in g) >= RESCUE_MIN_CHARS)
+               or any(i in far for i in g)]
+    if not regions:
         return []
-    got = get_alt()
+    got = get_alt(regions)
     if got is None:
         return []
     alt, alt_notes = got
-    regions: list[list[int]] = []
-    for i in sus:
-        if regions and i - regions[-1][1] <= 2:
-            regions[-1][1] = i
-        else:
-            regions.append([i, i])
-    key = core.reading_keyer(a.lang)
     has_alt = lambda k: alt.get(k, {}).get("start") is not None  # noqa: E731
     log = []
     for i0, i1 in regions:

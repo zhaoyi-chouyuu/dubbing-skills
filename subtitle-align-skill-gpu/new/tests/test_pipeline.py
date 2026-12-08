@@ -422,11 +422,35 @@ CRAMMED = [("こんにちは", 1.0, 2.0), ("はい", 3.0, 3.2), ("そうです�
 RESCUE_SRT = srt_of([(t, s + 0.1, e + 0.1) for t, s, e in RESCUE_TRUTH])
 
 
+class WindowMfa(FakeEngine):
+    """MFA 只收到出问题那一段的音频，返回窗口内的相对时间。"""
+    def align(self, audio, sr, text, lang):
+        start = self.window_start.pop(0)
+        return [Piece(p.text, p.start - start, p.end - start, p.wildcard)
+                for p in super().align(audio, sr, text, lang)]
+
+
+def run_rescue(tmp, mfa, *, asr_truth=None, primary=None):
+    orig = align_new.rescue_blocks
+
+    def spy(*args, **kw):
+        blocks = orig(*args, **kw)
+        mfa.window_start = [b["start"] / 1000 for b in blocks]
+        mfa.windows = [(b["start"], b["end"]) for b in blocks]
+        return blocks
+    align_new.rescue_blocks = spy
+    try:
+        return run(tmp, srt_text=RESCUE_SRT, truth=RESCUE_TRUTH, engine=primary or FakeEngine(truth=CRAMMED),
+                   asr=FakeEngine(truth=asr_truth or RESCUE_TRUTH), rescue=align_new.LazyEngine("mfa", None, engine=mfa))
+    finally:
+        align_new.rescue_blocks = orig
+
+
 def test_misaligned_region_rescued_by_mfa():
     with tempfile.TemporaryDirectory() as tmp:
-        mfa = FakeEngine(truth=RESCUE_TRUTH)
-        rep, cues, out = run(tmp, srt_text=RESCUE_SRT, truth=RESCUE_TRUTH, engine=FakeEngine(truth=CRAMMED),
-                             asr=FakeEngine(truth=RESCUE_TRUTH), rescue=align_new.LazyEngine("mfa", None, engine=mfa))
+        mfa = WindowMfa(truth=RESCUE_TRUTH)
+        rep, cues, out = run_rescue(tmp, mfa)
+        assert mfa.windows == [(500, 10300)], "只重对出问题的一段：从前一条入点到后一条出点"
         assert [c.start for c in cues[1:4]] == [3000, 4500, 7000], [(c.start, c.end) for c in cues]
         r = rep["rescue"][0]
         assert r["accepted"] and r["ids"] == [2, 3, 4] and r["mfa"] >= 0.9, rep["rescue"]
@@ -438,9 +462,8 @@ def test_misaligned_region_rescued_by_mfa():
 
 def test_rescue_needs_mfa_to_be_better():
     with tempfile.TemporaryDirectory() as tmp:
-        mfa = FakeEngine(truth=CRAMMED)                     # MFA 也错：不换
-        rep, cues, _ = run(tmp, srt_text=RESCUE_SRT, truth=RESCUE_TRUTH, engine=FakeEngine(truth=CRAMMED),
-                           asr=FakeEngine(truth=RESCUE_TRUTH), rescue=align_new.LazyEngine("mfa", None, engine=mfa))
+        mfa = WindowMfa(truth=CRAMMED)                      # MFA 也错：不换
+        rep, cues, _ = run_rescue(tmp, mfa)
         assert not rep["rescue"][0]["accepted"] and any("没有更好" in w for w in rep["warnings"]), rep["warnings"]
         assert all(any(f.startswith("ASR_MISMATCH") for f in c["flags"]) for c in rep["cues"][2:4]), rep["cues"]
     with tempfile.TemporaryDirectory() as tmp:
@@ -453,9 +476,15 @@ def test_rescue_needs_mfa_to_be_better():
         mfa = FakeEngine(truth=RESCUE_TRUTH)
         run(tmp, asr=FakeEngine(), rescue=align_new.LazyEngine("mfa", None, engine=mfa), srt_text=None)
         assert not mfa.calls, "没有可疑条目时不跑 MFA"
+    with tempfile.TemporaryDirectory() as tmp:
+        mfa = WindowMfa(truth=RESCUE_TRUTH)
+        wrong = [t if t[0] != "そうですね" else ("ちがうことばだ", t[1], t[2]) for t in RESCUE_TRUTH]
+        rep, _, _ = run_rescue(tmp, mfa, asr_truth=wrong, primary=FakeEngine(truth=RESCUE_TRUTH))
+        assert not mfa.calls, "单独一条对不上（文字和声音不一致等）只标记，不跑 MFA"
+        assert any(f.startswith("ASR_MISMATCH") for f in rep["cues"][2]["flags"]), rep["cues"][2]
     base = ["--audio", "x.wav", "--srt", "x.srt", "--out", "y.srt"]
-    assert align_new.parse_args(base).rescue is False, "默认关"
-    assert align_new.parse_args(base + ["--rescue"]).rescue is True
+    assert align_new.parse_args(base).rescue is True, "默认开"
+    assert align_new.parse_args(base + ["--no-rescue"]).rescue is False
 
 if __name__ == "__main__":
     failed = 0
