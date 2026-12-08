@@ -2,7 +2,7 @@
 name: subtitle-align-skill-gpu
 description: Align subtitle timecodes to dubbing audio (Japanese first; English, Chinese and Korean also work) while keeping every subtitle's text, line breaks, count and order unchanged, and produce per-episode SRT plus QC reports. Default is the new version (Cohere Transcribe 2.0 forced alignment, Nano for low VRAM, MFA as the lightweight fallback). The traditional DeepSeek V26 Whisper/Qwen workflow runs only when the user asks for 传统版, V26, Whisper or Qwen.
 metadata:
-  version: new-1.2-2026-12-08 (traditional V26-2026-11-11)
+  version: new-1.3-2026-12-09 (traditional V26-2026-11-11)
 ---
 
 # 字幕对齐：新版（Cohere / MFA，默认）+ 传统版（Whisper / Qwen）
@@ -32,11 +32,11 @@ metadata:
 
 新版用的是真正的强制对齐：把已知字幕文字交给模型，模型直接给出每个字的时间（10ms 精度），不会改字、不会编出不存在的句子。传统版为了弥补 Whisper/wav2vec2 的缺陷而加的步骤（15 秒切块、幻觉守卫、端点修补、第二个模型复听、重复句折叠、空识别压到 0.5 秒等）在新版里都去掉了，改为生成 QC 标记供人复核。去掉了哪些、为什么去掉，见 [新版完整流程](references/new-workflow.md)。
 
-新版自己补的两处：Cohere 偶尔会把一整段对错位置，听写检查开着时，程序会用 MFA 重对这一段，听写更一致才换成 MFA 的结果（`--no-rescue` 关掉）；换过读音的条目、以及落在明显静音里的入点和出点，会按声音能量挪到起声、收声处。
+新版自己补的两处：换过读音的条目、以及落在明显静音里的入点和出点，会按声音能量挪到起声、收声处；Cohere 偶尔会把一整段对错位置，这种段落会带 ASR_MISMATCH / MOVED_FAR 标记，加 `--rescue` 时程序会用 MFA 重对这一段，听写更一致才换成 MFA 的结果（默认关，因为每次触发多花约 100 秒）。
 
 环境（都在 WSL，不碰传统版的 `stable-ai` 环境）：
 - Python：`~/miniconda/envs/cohere-asr/bin/python`。新版所有脚本都用它跑，`--engine mfa` 也一样，脚本会自己去调用 mfa 环境里的命令。
-- 模型：`E:\AI_Models\cohere-transcribe-2.0`（2B，约 4–5GB 显存）、`E:\AI_Models\cohere-transcribe-2.0-nano`（约 1–2GB）。MFA 在 `~/miniconda/envs/mfa`，日语模型是 `japanese_mfa`，只用 CPU。默认用 Cohere 时也要有 MFA：整段错位的自动重对靠它，没有的话这一步跳过，并在 QC 里写明。
+- 模型：`E:\AI_Models\cohere-transcribe-2.0`（2B，约 4–5GB 显存）、`E:\AI_Models\cohere-transcribe-2.0-nano`（约 1–2GB）。MFA 在 `~/miniconda/envs/mfa`，日语模型是 `japanese_mfa`，只用 CPU。`--rescue` 的自动重对也靠 MFA。
 - cohere-asr 里要装 `pykakasi`：Cohere 不认识的罕用汉字（呪、嘘等）靠它换成读音再对齐；听写和字幕也靠它都转成读音再比较，「嘘」和「うそ」不会被当成对不上。`check_env_new.sh` 会检查。
 
 ```bash
@@ -62,7 +62,7 @@ $PY $SK/new/align_new.py --show 剧名 [--episodes 1-10] [--screen-ids 16:1]
    - 文字和声音对不上的报告给用户，不擅自改字。
    - 源字幕条目顺序和声音相反（ORDER_MISMATCH）的报告给用户，由用户决定要不要调顺序。
    - 对齐器之间有分歧的，听过以后再定。
-   - 「提示」里写着「已改用 MFA 的结果」的段落，抽听一两条确认。写着「MFA 也没有更好」的，逐条听。
+   - 连续几条都是 ASR_MISMATCH / MOVED_FAR 的，多半是 Cohere 整段对错位：加 `--rescue` 单集重跑，或者这一集改用 `--engine mfa`。用了 `--rescue` 的，「提示」里写着「已改用 MFA 的结果」的段落抽听一两条确认，写着「MFA 也没有更好」的逐条听。
 4. 交付：逐集 SRT、QC 报告、未解决项清单，并写明实际用的对齐器和参数。
 
 批量 3 集以上或预计超过 10 分钟时，在 Claude Code 里用 PowerShell 工具执行 `wsl -e bash -lc "..."`，以 `run_in_background: true` 启动，结束时会自动通知，不要用 sleep 轮询。中途看进度读 `output/<剧名>/.progress_new.json`。显存不足时先关掉占用显卡的程序，再改用 `--engine cohere-nano`，不要悄悄退到 CPU。

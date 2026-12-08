@@ -59,7 +59,7 @@ for d in "$M2B" "$MNANO"; do
 done
 if command -v ffmpeg >/dev/null 2>&1; then pass "ffmpeg：$(command -v ffmpeg)"; else fail "缺 ffmpeg（读音频要用）"; ok=1; fi
 
-echo "== 备选对齐器：MFA（也用于整段错位时的自动重对） =="
+echo "== 备选对齐器：MFA（也用于 --rescue 自动重对） =="
 if [ -x "$MFA_BIN/mfa" ]; then
   pass "MFA $(PATH="$MFA_BIN:$PATH" "$MFA_BIN/mfa" version 2>/dev/null | tail -1)：$MFA_BIN/mfa"
   for f in "acoustic/japanese_mfa.zip" "dictionary/japanese_mfa.dict"; do
@@ -67,7 +67,7 @@ if [ -x "$MFA_BIN/mfa" ]; then
       warn "MFA 缺 $f（日语用 MFA 前先在 mfa 环境里 mfa model download ...）"; fi
   done
 else
-  warn "没有 MFA（$MFA_BIN/mfa）：影响 --engine mfa / --cross-check mfa，以及默认用 Cohere 时整段错位的自动重对"
+  warn "没有 MFA（$MFA_BIN/mfa）：影响 --engine mfa / --cross-check mfa，以及 --rescue 自动重对"
 fi
 
 echo "== 两版共用的验收工具 =="

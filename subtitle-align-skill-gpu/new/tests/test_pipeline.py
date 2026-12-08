@@ -453,8 +453,9 @@ def test_rescue_needs_mfa_to_be_better():
         mfa = FakeEngine(truth=RESCUE_TRUTH)
         run(tmp, asr=FakeEngine(), rescue=align_new.LazyEngine("mfa", None, engine=mfa), srt_text=None)
         assert not mfa.calls, "没有可疑条目时不跑 MFA"
-    a = align_new.parse_args(["--audio", "x.wav", "--srt", "x.srt", "--out", "y.srt", "--no-rescue"])
-    assert a.rescue is False
+    base = ["--audio", "x.wav", "--srt", "x.srt", "--out", "y.srt"]
+    assert align_new.parse_args(base).rescue is False, "默认关"
+    assert align_new.parse_args(base + ["--rescue"]).rescue is True
 
 if __name__ == "__main__":
     failed = 0

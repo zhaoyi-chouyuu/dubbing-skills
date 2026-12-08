@@ -12,7 +12,7 @@
   --engine cohere | cohere-nano | mfa      默认 cohere（2B）；显存紧张用 cohere-nano；没 GPU 或要轻量时用 mfa
   --cross-check mfa | cohere-nano          再用第二个对齐器跑一遍，两边差太多的条目标出来复核
   --no-qc-asr                              关掉听写检查（Cohere 默认开：查文字和声音是否一致、漏句、源字幕顺序）
-  --no-rescue                              关掉自动重对（默认开：Cohere 某段和听写对不上时，用 MFA 重对这一段，听写裁定）
+  --rescue                                 自动重对（默认关）：Cohere 某段和听写对不上时，用 MFA 重对这一段，听写裁定；每次多花约 100 秒
   --lang ja                                字幕语言（ja/en/zh/ko/...）
   --screen-ids 3,15                        画面字等不念出来的条目：不进对齐，保留原时间（批量模式写成 集:编号，如 16:1）
   --protected 清单.json                    保护清单（kind=screen 不进对齐；kind=overlap 的相邻两条允许重叠）
@@ -43,7 +43,7 @@ sys.path.insert(0, str(HERE))
 import core  # noqa: E402
 import engines  # noqa: E402
 
-VERSION = "new-1.2 (2026-12-08)"
+VERSION = "new-1.3 (2026-12-09)"
 DEFAULT_BASE = "/mnt/e/短剧配音字幕对齐"
 # 每种对齐器：整段对齐的音频上限、分块时的软跨度（遇到 1.5 秒以上停顿就切）、硬跨度（秒）
 ENGINE_LIMITS = {"cohere": (600, 60, 180), "cohere-nano": (600, 60, 180), "mfa": (240, 30, 90)}
@@ -71,9 +71,9 @@ def parse_args(argv=None):
     eng.add_argument("--cross-threshold", type=int, default=150, help="交叉检查差异阈值（毫秒，默认 150）")
     eng.add_argument("--qc-asr", action=argparse.BooleanOptionalAction, default=None,
                      help="听写检查：Cohere 默认开；MFA 默认关（MFA 开的话会额外加载 Nano）")
-    eng.add_argument("--rescue", action=argparse.BooleanOptionalAction, default=True,
+    eng.add_argument("--rescue", action=argparse.BooleanOptionalAction, default=False,
                      help="Cohere 某段和听写对不上（多为整段错位）时，自动用 MFA 重对这一段，"
-                          "听写更一致才换（默认开；需要听写检查和 mfa 环境）")
+                          "听写更一致才换（默认关：每次触发多花约 100 秒；需要听写检查和 mfa 环境）")
     eng.add_argument("--lang", default="ja")
     eng.add_argument("--device", default="cuda")
     eng.add_argument("--max-full-sec", type=float,
