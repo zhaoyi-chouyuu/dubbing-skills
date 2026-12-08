@@ -101,7 +101,7 @@ class FakeEngine:
         return [Piece(t, s, e) for t, s, e in self.truth + self.extra]
 
 
-def run(tmp, *extra_args, engine=None, cross=None, asr=None, audio_extra=(), srt_text=None, truth=None):
+def run(tmp, *extra_args, engine=None, cross=None, asr=None, audio_extra=(), srt_text=None, truth=None, rescue=None):
     tmp = Path(tmp)
     wav, srt, out = tmp / "ep01.wav", tmp / "ep01.srt", tmp / "out" / "ep01_new.srt"
     make_audio(wav, audio_extra, truth)
@@ -109,7 +109,7 @@ def run(tmp, *extra_args, engine=None, cross=None, asr=None, audio_extra=(), srt
     srt.write_bytes(text.replace("\n", "\r\n").encode("cp932" if srt_text is None else "utf-8"))  # 默认 Shift-JIS + CRLF
     a = align_new.parse_args(["--audio", str(wav), "--srt", str(srt), "--out", str(out), *extra_args])
     job = {"episode": "-", "audio": a.audio, "srt": a.srt, "out": a.out}
-    rep = align_new.run_episode(job, a, engine or FakeEngine(truth=truth), cross, asr)
+    rep = align_new.run_episode(job, a, engine or FakeEngine(truth=truth), cross, asr, rescue)
     align_new.write_reports(rep, a)
     cues, problems = core.read_srt(out)
     assert not problems
@@ -382,6 +382,79 @@ def test_batch_names_with_dialogue_numbers():
         jobs = align_new.build_jobs(align_new.parse_args(["--show", "剧", "--base", str(base)]))
         assert [(j["episode"], Path(j["srt"]).name.split(".")[0]) for j in jobs] == [("07", "7"), ("15", "15"), ("31", "31")]
         assert all(Path(j["audio"][0]).name.startswith(f"SGR_{j['episode']}") for j in jobs)
+
+
+class RespellFake(FakeEngine):
+    def respell(self, text, lang):
+        if "呪い" in text:
+            return text.replace("呪い", "のろい"), [("呪い", "のろい")], set()
+        return text, [], set()
+
+
+def test_respelled_start_moves_off_previous_tail():
+    # 第 2 集 #11 的情况：换读音后对齐器把前一条的尾音算进了这一条，入点早了，前一条出点被截
+    truth = [("そうなんだ", 1.0, 2.0), ("のろいは解ける", 2.3, 3.6), ("ありがとう", 5.0, 6.0)]
+    heard_by_fake = [("そうなんだ", 1.0, 1.85), ("のろいは解ける", 1.85, 3.6), ("ありがとう", 5.0, 6.0)]
+    srt = srt_of([("そうなんだ", 1.0, 2.0), ("呪いは解ける", 2.3, 3.6), ("ありがとう", 5.0, 6.0)])
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, cues, _ = run(tmp, srt_text=srt, truth=truth, engine=RespellFake(truth=heard_by_fake))
+        assert abs(cues[1].start - 2280) <= 30, (cues[1].start, cues[1].end)
+        assert abs(cues[0].end - 2100) <= 30, (cues[0].start, cues[0].end)
+        assert any("起声处" in x for x in rep["cues"][1]["info"]), rep["cues"][1]["info"]
+        assert any("尾音" in x for x in rep["cues"][0]["info"]), rep["cues"][0]["info"]
+        assert rep["status"] == "passed", [(c["id"], c["flags"]) for c in rep["cues"] if c["flags"]]
+
+
+def test_asr_compared_by_reading():
+    truth = [("こんにちは", 1.0, 2.0), ("カイだよ", 3.0, 4.0)]
+    heard = [("こんにちは", 1.0, 2.0), ("かいだよ", 3.0, 4.0)]
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, _, _ = run(tmp, srt_text=srt_of(truth), truth=truth, asr=FakeEngine(truth=heard))
+        assert not rep["cues"][1]["flags"], rep["cues"][1]
+        assert any("相似度 1.00" in x for x in rep["cues"][1]["info"]), rep["cues"][1]["info"]
+
+
+RESCUE_TRUTH = [("こんにちは", 1.0, 2.0), ("はい", 3.0, 3.4), ("そうですね", 4.5, 5.5), ("ありがとう", 7.0, 8.0),
+                ("またね", 9.0, 9.8), ("さようなら", 10.5, 11.5)]
+# Cohere 把第 2–4 条挤在 3.0–4.2 秒里（第 10 集那种整段错位）
+CRAMMED = [("こんにちは", 1.0, 2.0), ("はい", 3.0, 3.2), ("そうですね", 3.2, 3.7), ("ありがとう", 3.7, 4.2),
+           ("またね", 9.0, 9.8), ("さようなら", 10.5, 11.5)]
+RESCUE_SRT = srt_of([(t, s + 0.1, e + 0.1) for t, s, e in RESCUE_TRUTH])
+
+
+def test_misaligned_region_rescued_by_mfa():
+    with tempfile.TemporaryDirectory() as tmp:
+        mfa = FakeEngine(truth=RESCUE_TRUTH)
+        rep, cues, out = run(tmp, srt_text=RESCUE_SRT, truth=RESCUE_TRUTH, engine=FakeEngine(truth=CRAMMED),
+                             asr=FakeEngine(truth=RESCUE_TRUTH), rescue=align_new.LazyEngine("mfa", None, engine=mfa))
+        assert [c.start for c in cues[1:4]] == [3000, 4500, 7000], [(c.start, c.end) for c in cues]
+        r = rep["rescue"][0]
+        assert r["accepted"] and r["ids"] == [2, 3, 4] and r["mfa"] >= 0.9, rep["rescue"]
+        assert any("已改用 MFA" in x for x in rep["cues"][2]["info"]), rep["cues"][2]["info"]
+        assert rep["status"] == "passed", [(c["id"], c["flags"]) for c in rep["cues"] if c["flags"]]
+        md = (out.parent / "qc_reports" / "ep01_new_QC.md").read_text(encoding="utf-8")
+        assert "改用 MFA 重对：3 条" in md
+
+
+def test_rescue_needs_mfa_to_be_better():
+    with tempfile.TemporaryDirectory() as tmp:
+        mfa = FakeEngine(truth=CRAMMED)                     # MFA 也错：不换
+        rep, cues, _ = run(tmp, srt_text=RESCUE_SRT, truth=RESCUE_TRUTH, engine=FakeEngine(truth=CRAMMED),
+                           asr=FakeEngine(truth=RESCUE_TRUTH), rescue=align_new.LazyEngine("mfa", None, engine=mfa))
+        assert not rep["rescue"][0]["accepted"] and any("没有更好" in w for w in rep["warnings"]), rep["warnings"]
+        assert all(any(f.startswith("ASR_MISMATCH") for f in c["flags"]) for c in rep["cues"][2:4]), rep["cues"]
+    with tempfile.TemporaryDirectory() as tmp:
+        broken = align_new.LazyEngine("mfa", None)
+        broken.error = "找不到 mfa"
+        rep, _, _ = run(tmp, srt_text=RESCUE_SRT, truth=RESCUE_TRUTH, engine=FakeEngine(truth=CRAMMED),
+                        asr=FakeEngine(truth=RESCUE_TRUTH), rescue=broken)
+        assert any("MFA 不可用" in w for w in rep["warnings"]) and rep["status"] == "needs_review"
+    with tempfile.TemporaryDirectory() as tmp:
+        mfa = FakeEngine(truth=RESCUE_TRUTH)
+        run(tmp, asr=FakeEngine(), rescue=align_new.LazyEngine("mfa", None, engine=mfa), srt_text=None)
+        assert not mfa.calls, "没有可疑条目时不跑 MFA"
+    a = align_new.parse_args(["--audio", "x.wav", "--srt", "x.srt", "--out", "y.srt", "--no-rescue"])
+    assert a.rescue is False
 
 if __name__ == "__main__":
     failed = 0

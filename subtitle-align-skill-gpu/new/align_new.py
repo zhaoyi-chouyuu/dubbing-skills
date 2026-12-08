@@ -12,6 +12,7 @@
   --engine cohere | cohere-nano | mfa      默认 cohere（2B）；显存紧张用 cohere-nano；没 GPU 或要轻量时用 mfa
   --cross-check mfa | cohere-nano          再用第二个对齐器跑一遍，两边差太多的条目标出来复核
   --no-qc-asr                              关掉听写检查（Cohere 默认开：查文字和声音是否一致、漏句、源字幕顺序）
+  --no-rescue                              关掉自动重对（默认开：Cohere 某段和听写对不上时，用 MFA 重对这一段，听写裁定）
   --lang ja                                字幕语言（ja/en/zh/ko/...）
   --screen-ids 3,15                        画面字等不念出来的条目：不进对齐，保留原时间（批量模式写成 集:编号，如 16:1）
   --protected 清单.json                    保护清单（kind=screen 不进对齐；kind=overlap 的相邻两条允许重叠）
@@ -42,7 +43,7 @@ sys.path.insert(0, str(HERE))
 import core  # noqa: E402
 import engines  # noqa: E402
 
-VERSION = "new-1.1 (2026-12-08)"
+VERSION = "new-1.2 (2026-12-08)"
 DEFAULT_BASE = "/mnt/e/短剧配音字幕对齐"
 # 每种对齐器：整段对齐的音频上限、分块时的软跨度（遇到 1.5 秒以上停顿就切）、硬跨度（秒）
 ENGINE_LIMITS = {"cohere": (600, 60, 180), "cohere-nano": (600, 60, 180), "mfa": (240, 30, 90)}
@@ -70,6 +71,9 @@ def parse_args(argv=None):
     eng.add_argument("--cross-threshold", type=int, default=150, help="交叉检查差异阈值（毫秒，默认 150）")
     eng.add_argument("--qc-asr", action=argparse.BooleanOptionalAction, default=None,
                      help="听写检查：Cohere 默认开；MFA 默认关（MFA 开的话会额外加载 Nano）")
+    eng.add_argument("--rescue", action=argparse.BooleanOptionalAction, default=True,
+                     help="Cohere 某段和听写对不上（多为整段错位）时，自动用 MFA 重对这一段，"
+                          "听写更一致才换（默认开；需要听写检查和 mfa 环境）")
     eng.add_argument("--lang", default="ja")
     eng.add_argument("--device", default="cuda")
     eng.add_argument("--max-full-sec", type=float,
@@ -222,7 +226,22 @@ def protections_from(path: str | None) -> dict[int, dict]:
     return {int(item["id"]): item for item in data.get("cues", [])}
 
 
-def run_episode(job: dict, a, engine, cross_engine=None, asr_engine=None) -> dict:
+class LazyEngine:
+    """用到时才加载的对齐器（自动重对用的 MFA）：大多数集用不上，不必每次都启动。加载失败只记一次原因。"""
+
+    def __init__(self, name: str, a, engine=None):
+        self.name, self.a, self.engine, self.error = name, a, engine, None
+
+    def get(self):
+        if self.engine is None and self.error is None:
+            try:
+                self.engine = engines.make(self.name, self.a)
+            except engines.EngineError as e:
+                self.error = str(e)
+        return self.engine
+
+
+def run_episode(job: dict, a, engine, cross_engine=None, asr_engine=None, rescue: LazyEngine | None = None) -> dict:
     t0 = time.time()
     out_path = Path(job["out"]).resolve()
     if any(out_path == Path(p).resolve() for p in [job["srt"], *job["audio"]]):
@@ -273,12 +292,52 @@ def run_episode(job: dict, a, engine, cross_engine=None, asr_engine=None) -> dic
                                                        audio_ms, trust_old, a)
         warnings += stats["warnings"]
         edge_notes = refine_edges(per_cue, seq, en, audio_ms)
-        cross = None
+        cross, cross_notes, cross_respelled = None, {}, {}
         if cross_engine is not None:
-            cross, cstats, _, _ = align_with(a.cross_check, cross_engine, y, sr, spoken, seq, original, use_offset,
-                                             audio_ms, trust_old, a)
-            refine_edges(cross, seq, en, audio_ms)
+            cross, cstats, _, cross_respelled = align_with(a.cross_check, cross_engine, y, sr, spoken, seq, original,
+                                                           use_offset, audio_ms, trust_old, a)
+            cross_notes = refine_edges(cross, seq, en, audio_ms)
             warnings += [f"交叉检查：{w}" for w in cstats["warnings"]]
+
+        # Cohere 某段和听写对不上（多为整段对错位）时，用 MFA 重对这一段，听写更一致才换
+        rescue_log: list[dict] = []
+        if asr is not None and rescue is not None:
+            def mfa_results():
+                if cross is not None and a.cross_check == "mfa":
+                    return cross, cross_notes
+                eng = rescue.get()
+                if eng is None:
+                    warnings.append(f"Cohere 有条目和听写对不上，但 MFA 不可用，没法自动重对：{rescue.error}")
+                    return None
+                try:
+                    alt, _, _, _ = align_with("mfa", eng, y, sr, spoken, seq, original, use_offset, audio_ms,
+                                              trust_old, a)
+                except Exception as e:  # noqa: BLE001 —— 重对只是补救，失败就保留 Cohere 的结果
+                    warnings.append(f"MFA 重对失败，保留 Cohere 的结果：{type(e).__name__}: {str(e)[-200:]}")
+                    return None
+                return alt, refine_edges(alt, seq, en, audio_ms)
+            rescue_log = rescue_misaligned(a, per_cue, seq, spoken, original, use_offset, asr, trust_old, mfa_results)
+            for r in rescue_log:
+                ids = "、".join(f"#{cues[k].idx}" for k in r["keys"])
+                r["ids"] = [cues[k].idx for k in r["keys"]]
+                if r["accepted"]:
+                    warnings.append(f"{ids}：Cohere 这段和听写对不上，已改用 MFA 的结果"
+                                    f"（听写相似度 {r['cohere']:.2f}→{r['mfa']:.2f}）")
+                    for k in r["keys"]:
+                        if per_cue.get(k, {}).get("rescued"):
+                            edge_notes[k] = list(r["notes"].get(k, []))
+                else:
+                    warnings.append(f"{ids}：Cohere 这段和听写对不上，MFA 也没有更好（{r['cohere']:.2f} / "
+                                    f"{r['mfa']:.2f}），保留 Cohere 的结果，请听")
+        rescued = {k for k in seq if per_cue.get(k, {}).get("rescued")}
+
+        # 边界落在明显静音里时挪到起声/收声处（换过读音、按能量估计过的边界查得更严）
+        loose_s, loose_e = loose_edges(a, cues, seq, per_cue,
+                                       spoken, {k: v for k, v in respelled.items() if k not in rescued})
+        for k, v in snap_edges(per_cue, seq, en, loose_s, loose_e).items():
+            edge_notes.setdefault(k, []).extend(v)
+        if cross is not None:     # 交叉检查的结果同样处理，差异才可比
+            snap_edges(cross, seq, en, *loose_edges(a, cues, seq, cross, spoken, cross_respelled))
 
         raw = [(per_cue.get(k, {}).get("start"), per_cue.get(k, {}).get("end")) for k in seq]
         shifted = [(original[k][0] + use_offset, original[k][1] + use_offset) for k in seq]
@@ -314,7 +373,8 @@ def run_episode(job: dict, a, engine, cross_engine=None, asr_engine=None) -> dic
                   per_cue=per_cue, estimated_pos=estimated_pos, notes=notes, edge_notes=edge_notes, cross=cross,
                   asr=asr, en=en, stats=stats, warnings=warnings, validators=validators, offset_ms=use_offset,
                   offset_gain=offset_gain, trust_old=trust_old, audio_ms=audio_ms, order_info=order_info,
-                  respelled=respelled, blocks=blocks, seconds=time.time() - t0)
+                  respelled=respelled, blocks=blocks, rescue_log=rescue_log, rescue_on=rescue is not None,
+                  spoken=spoken, seconds=time.time() - t0)
         report = build_report(ep, a, engine, cross_engine)
     finally:
         if a.keep_temp:
@@ -342,10 +402,11 @@ def resolve_order(a, cues, dialog, original, offset_ms, spoken, asr, trust_old):
         else:
             lo = min(original[k][0] for k in part) + offset_ms - 1000
             hi = max(original[k][1] for k in part) + offset_ms + 1000
-            heard = core.comparable("".join(p.text for p in asr if lo <= (p.start + p.end) * 500 <= hi))
+            key = core.reading_keyer(a.lang)
+            heard = key("".join(p.text for p in asr if lo <= (p.start + p.end) * 500 <= hi))
 
             def score(order):
-                text = core.comparable("".join(spoken[k] for k in order))
+                text = key("".join(spoken[k] for k in order))
                 return difflib.SequenceMatcher(None, text, heard, autojunk=False).ratio()
 
             r_file, r_time = score(part), score(by_time)
@@ -492,6 +553,126 @@ def refine_edges(per_cue, seq, en, audio_ms) -> dict[int, list[str]]:
     return notes
 
 
+def loose_edges(a, cues, seq, per_cue, spoken, respelled) -> tuple[set[int], set[int]]:
+    """入点 / 出点不可靠的位置（seq 里的序号）：开头 / 结尾的字换过读音，或对齐器没给时间、按能量估计过。
+    字幕里写明了开头 / 结尾有停顿的（「あ、そうか」）不算，那段停顿是真的。"""
+    ls, le = set(), set()
+    for i, k in enumerate(seq):
+        pc = per_cue.get(k) or {}
+        if pc.get("start") is None:
+            continue
+        comp = core.comparable(spoken[k])
+        words = [w for w in (core.comparable(o) for o, _ in respelled.get(k, [])) if w]
+        head = pc.get("missing_head", 0) > 0 or any(comp.startswith(w) for w in words)
+        tail = pc.get("missing_tail", 0) > 0 or any(comp.endswith(w) for w in words)
+        if head or tail:
+            head_pause, tail_pause = core.edge_pauses(cues[k].lines, a.lang, a.brackets)
+            if head and not head_pause:
+                ls.add(i)
+            if tail and not tail_pause:
+                le.add(i)
+    return ls, le
+
+
+def snap_edges(per_cue, seq, en, loose_s, loose_e) -> dict[int, list[str]]:
+    """core.snap_to_speech 的结果写回 per_cue，返回按条目的说明。"""
+    spans = [(per_cue.get(k, {}).get("start"), per_cue.get(k, {}).get("end")) for k in seq]
+    out, notes = core.snap_to_speech(spans, en, loose_s, loose_e)
+    res: dict[int, list[str]] = {}
+    for i, k in enumerate(seq):
+        if out[i][0] is not None and k in per_cue:
+            per_cue[k]["start"], per_cue[k]["end"] = out[i]
+        if i in notes:
+            res[k] = notes[i]
+    return res
+
+
+def _spans(per_cue, seq) -> dict[int, tuple[int, int]]:
+    return {k: (per_cue[k]["start"], per_cue[k]["end"]) for k in seq if per_cue.get(k, {}).get("start") is not None}
+
+
+def cue_similarity(asr, spans, spoken, lang) -> dict[int, float]:
+    """每条字幕和落在它时间里的听写有多像（0–1）。日语按读音比，「嘘」和「うそ」算一样。"""
+    key = core.reading_keyer(lang)
+    heard = assign_asr(asr, spans)
+    out = {}
+    for k in spans:
+        want = key(spoken[k])
+        out[k] = (difflib.SequenceMatcher(None, want, key(heard.get(k, "")), autojunk=False).ratio()
+                  if want else 1.0)
+    return out
+
+
+def rescue_misaligned(a, per_cue, seq, spoken, original, offset_ms, asr, trust_old, get_alt) -> list[dict]:
+    """Cohere 某一段和听写对不上（多为整段对错位）时，换成 MFA 这一段的结果，由听写裁定。
+
+    可疑条目：听写相似度 < 0.5；比旧轴移动超过 2 秒、相似度又不到 0.8；或者没对上。
+    相邻的可疑条目（中间最多隔 1 条）合成一段；MFA 在这一段和听写的相似度（按字数加权）比 Cohere
+    高 0.2 以上、且至少 0.6，才换成 MFA 的结果；换上来的这段和相邻条时间交叉超过 0.3 秒时，
+    相邻条（每边最多 3 条）也一起换。没有可疑条目时不跑 MFA。
+    get_alt() 返回 (MFA 的 per_cue, 能量补边界的说明) 或 None。
+    """
+    spans = _spans(per_cue, seq)
+    ratio = cue_similarity(asr, spans, spoken, a.lang)
+    sus = []
+    for i, k in enumerate(seq):
+        if k not in spans:
+            sus.append(i)
+            continue
+        moved = spans[k][0] - (original[k][0] + offset_ms)
+        if ratio[k] < 0.5 or (trust_old and abs(moved) > MOVED_FAR_MS and ratio[k] < 0.8):
+            sus.append(i)
+    if not sus:
+        return []
+    got = get_alt()
+    if got is None:
+        return []
+    alt, alt_notes = got
+    regions: list[list[int]] = []
+    for i in sus:
+        if regions and i - regions[-1][1] <= 2:
+            regions[-1][1] = i
+        else:
+            regions.append([i, i])
+    key = core.reading_keyer(a.lang)
+    has_alt = lambda k: alt.get(k, {}).get("start") is not None  # noqa: E731
+    log = []
+    for i0, i1 in regions:
+        keys = seq[i0:i1 + 1]
+        mix = {k: v for k, v in spans.items() if k not in keys}
+        mix.update({k: (alt[k]["start"], alt[k]["end"]) for k in keys if has_alt(k)})
+        r_alt = cue_similarity(asr, mix, spoken, a.lang)
+        w = {k: max(1, len(key(spoken[k]))) for k in keys}
+        p = sum(w[k] * ratio.get(k, 0.0) for k in keys) / sum(w.values())
+        q = sum(w[k] * r_alt.get(k, 0.0) for k in keys) / sum(w.values())
+        entry = {"keys": list(keys), "accepted": q >= p + 0.2 and q >= 0.6, "cohere": round(p, 2), "mfa": round(q, 2)}
+        log.append(entry)
+        if not entry["accepted"]:
+            continue
+        for k in keys:
+            if has_alt(k):
+                per_cue[k] = dict(alt[k], rescued=(round(ratio.get(k, 0.0), 2), round(r_alt.get(k, 0.0), 2)))
+        lo, hi = i0, i1
+        for _ in range(3):        # 前面的相邻条伸进了换上来的这段
+            j = lo - 1
+            if j < 0 or not has_alt(seq[j]) or not has_alt(seq[lo]) or seq[j] not in spans \
+                    or spans[seq[j]][1] <= alt[seq[lo]]["start"] + 300:
+                break
+            per_cue[seq[j]] = dict(alt[seq[j]], rescued="neighbor")
+            entry["keys"].insert(0, seq[j])
+            lo = j
+        for _ in range(3):        # 后面的相邻条伸进了换上来的这段
+            j = hi + 1
+            if j >= len(seq) or not has_alt(seq[j]) or not has_alt(seq[hi]) or seq[j] not in spans \
+                    or spans[seq[j]][0] >= alt[seq[hi]]["end"] - 300:
+                break
+            per_cue[seq[j]] = dict(alt[seq[j]], rescued="neighbor")
+            entry["keys"].append(seq[j])
+            hi = j
+        entry["notes"] = {k: alt_notes[k] for k in entry["keys"] if k in alt_notes}
+    return log
+
+
 def transcribe_windows(engine, y, sr, en, lang, max_ms=120_000) -> list:
     """听写：长音频按 2 分钟左右、在最安静处切开，逐段听写，控制显存。"""
     n_ms = int(len(y) * 1000 / sr)
@@ -517,7 +698,8 @@ def build_report(ep: dict, a, engine, cross_engine) -> dict:
     cjk = a.lang in core.CJK_LANGS
     items, review_ids = [], []
     pos = {k: i for i, k in enumerate(seq)}
-    asr_by_cue = assign_asr(asr, out_cues, seq) if asr else {}
+    asr_by_cue = assign_asr(asr, {k: (out_cues[k].start, out_cues[k].end) for k in seq}) if asr else {}
+    key = core.reading_keyer(a.lang)
     pending = set(ep["validators"].get("pending_ids", []))
     for k, c in enumerate(out_cues):
         flags, info = [], []
@@ -543,7 +725,12 @@ def build_report(ep: dict, a, engine, cross_engine) -> dict:
             middle = pc.get("total", 0) - pc.get("timed", 0) - pc.get("missing_head", 0) - pc.get("missing_tail", 0)
             if pc.get("start") is not None and middle > 0:
                 info.append(f"句中有 {middle} 个字对齐器没给时间，不影响入点和出点")
-            if k in ep["respelled"]:
+            rescued = pc.get("rescued")
+            if rescued == "neighbor":
+                info.append("和相邻那段一起改用了 MFA 的结果（Cohere 的时间和那段交叉）")
+            elif rescued:
+                info.append(f"Cohere 这段和听写对不上，已改用 MFA 的结果（听写相似度 {rescued[0]:.2f}→{rescued[1]:.2f}）")
+            elif k in ep["respelled"]:
                 info.append("按读音对齐：" + "、".join(f"{o}→{r}" for o, r in ep["respelled"][k]))
             info += ep["edge_notes"].get(k, [])
             if pc.get("internal_gap", 0) > 1.5:
@@ -589,8 +776,8 @@ def build_report(ep: dict, a, engine, cross_engine) -> dict:
             ratio = None
             if asr is not None:
                 heard = asr_by_cue.get(k, "")
-                want = core.comparable(core.spoken_text(c.lines, a.lang, a.brackets))
-                ratio = (difflib.SequenceMatcher(None, want, core.comparable(heard), autojunk=False).ratio()
+                want = key(ep["spoken"][k])          # 日语按读音比：「嘘」和「うそ」、「カイ」和「かい」算一样
+                ratio = (difflib.SequenceMatcher(None, want, key(heard), autojunk=False).ratio()
                          if want else 1.0)
                 info.append(f"听写：{heard}（相似度 {ratio:.2f}）")
                 if ratio < 0.5:
@@ -629,7 +816,9 @@ def build_report(ep: dict, a, engine, cross_engine) -> dict:
         "version": VERSION, "time": _dt.datetime.now().isoformat(timespec="seconds"),
         "status": status, "audio": ep["job"]["audio"], "srt": ep["job"]["srt"], "out": ep["job"]["out"],
         "engine": engine.describe(), "cross_check": cross_engine.describe() if cross_engine else None,
-        "qc_asr": asr is not None,
+        "qc_asr": asr is not None, "rescue_on": ep["rescue_on"],
+        "rescue": [{"ids": r["ids"], "accepted": r["accepted"], "cohere": r["cohere"], "mfa": r["mfa"]}
+                   for r in ep["rescue_log"]],
         "settings": {"lang": a.lang, "brackets": a.brackets, "order": a.order, "min_dur": a.min_dur,
                      "min_gap": a.min_gap, "lead_in": a.lead_in, "lead_out": a.lead_out},
         "audio_ms": ep["audio_ms"], "seconds": round(ep["seconds"], 1),
@@ -655,17 +844,17 @@ def _ms_in(note: str) -> int:
     return int(m.group(1)) if m else 0
 
 
-def assign_asr(asr, out_cues, dialog, margin=200):
-    """每个听写单位归到离它中点最近的那条字幕（在区间内的优先），超过 margin 毫秒的不归。"""
+def assign_asr(asr, spans: dict[int, tuple[int, int]], margin=200) -> dict[int, str]:
+    """每个听写单位归到离它中点最近的那条字幕（spans[k] = (入点, 出点) 毫秒；在区间内的优先，
+    同在两条区间内的归后一条），超过 margin 毫秒的不归。"""
     by: dict[int, str] = {}
     for p in asr:
         mid = int((p.start + p.end) * 500)
-        best, best_d = None, margin + 1
-        for k in dialog:
-            c = out_cues[k]
-            d = 0 if c.start <= mid <= c.end else min(abs(mid - c.start), abs(mid - c.end))
-            if d < best_d or (d == best_d == 0 and best is not None and c.start > out_cues[best].start):
-                best, best_d = k, d
+        best, best_d, best_s = None, margin + 1, 0
+        for k, (s, e) in spans.items():
+            d = 0 if s <= mid <= e else min(abs(mid - s), abs(mid - e))
+            if d < best_d or (d == best_d == 0 and best is not None and s > best_s):
+                best, best_d, best_s = k, d, s
         if best is not None:
             by[best] = by.get(best, "") + p.text
     return by
@@ -750,7 +939,9 @@ def write_reports(report: dict, a) -> tuple[Path, Path]:
     lines = [f"# {out.name} 对齐 QC", "",
              f"- 结论：**{'通过' if report['status'] == 'passed' else '需要复核'}**",
              f"- 对齐器：{report['engine']}" + (f"；交叉检查：{report['cross_check']}" if report["cross_check"] else "")
-             + f"；听写检查：{'开' if report['qc_asr'] else '关'}",
+             + f"；听写检查：{'开' if report['qc_asr'] else '关'}"
+             + (f"；整段错位改用 MFA 重对：{sum(len(r['ids']) for r in report['rescue'] if r['accepted'])} 条"
+                if report["rescue_on"] else ""),
              f"- 条目：共 {c['cues']}，对齐 {c['aligned']}，估计 {c['estimated']}，"
              f"画面字/不念 {c['excluded'] + c['no_spoken_text']}，需复核 {c['need_review']}",
              f"- 规则：最短 {st['min_dur']}ms，间隔 {st['min_gap']}ms，入点余量 {st['lead_in']}ms，出点余量 {st['lead_out']}ms",
@@ -802,7 +993,10 @@ def main(argv=None) -> int:
     except engines.EngineError as e:
         print(f"环境问题：{e}")
         return 2
-    print(f"对齐器：{engine.describe()}；听写检查：{'开（' + asr.describe().split(' |')[0] + '）' if asr else '关'}")
+    # 自动重对用 MFA：有可疑段落时才加载；交叉检查本来就是 MFA 时直接用它的结果
+    rescue = LazyEngine("mfa", a) if (asr is not None and a.rescue and a.engine != "mfa") else None
+    print(f"对齐器：{engine.describe()}；听写检查：{'开（' + asr.describe().split(' |')[0] + '）' if asr else '关'}"
+          f"；整段错位时用 MFA 重对：{'开' if rescue else '关'}")
 
     progress_path = Path(jobs[0]["out"]).parent / ".progress_new.json" if a.show else None
     progress = json.loads(progress_path.read_text(encoding="utf-8")) if progress_path and progress_path.exists() else {}
@@ -816,7 +1010,7 @@ def main(argv=None) -> int:
             continue
         print(f"[对齐] 第{key}集：{', '.join(Path(x).name for x in job['audio'])} + {Path(job['srt']).name}")
         try:
-            rep = run_episode(job, a, engine, cross, asr)
+            rep = run_episode(job, a, engine, cross, asr, rescue)
             jpath, mpath = write_reports(rep, a)
             c = rep["counts"]
             print(f"  → {rep['out']}\n  → {rep['status']}：对齐 {c['aligned']}/{c['cues']}，估计 {c['estimated']}，"

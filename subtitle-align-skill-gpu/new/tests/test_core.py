@@ -214,6 +214,65 @@ def test_neutral_timing_copy_keeps_text():
     assert lines[1] == "00:00:02,000 --> 00:00:03,000" and lines[5] == "00:00:04,000 --> 00:00:05,000"
     assert lines[2] == "デューク" and lines[6:8] == ["- はい", "- うん  "], "文字逐字不变（含行尾空格）"
 
+
+def _energy(voiced_ms):
+    db = np.full(400, -80.0)
+    for a, b in voiced_ms:
+        db[a // 10: b // 10] = -20.0
+    return core.Energy(db, -80.0, -50.0)
+
+
+def test_snap_loose_start_off_previous_tail():
+    # 前一条 0–1.0s，静音 1.0–1.25s，这一条 1.25–2.5s；对齐器把前一条尾巴算给了这一条（第 2 集 #11 的情况）
+    en = _energy([(0, 1000), (1250, 2500)])
+    spans = [(0, 880), (880, 2500)]
+    out, notes = core.snap_to_speech(spans, en, {1}, set())
+    assert out == [(0, 1000), (1250, 2500)], out
+    assert 0 in notes and 1 in notes
+    out, _ = core.snap_to_speech(spans, en, set(), set())
+    assert out == spans, "入点不在静音里、也不是换读音的条目：不动"
+
+
+def test_snap_start_sitting_in_silence():
+    en = _energy([(0, 1000), (1250, 2500)])
+    out, notes = core.snap_to_speech([(0, 1000), (1050, 2500)], en, set(), set())
+    assert out == [(0, 1000), (1250, 2500)], out
+    out, _ = core.snap_to_speech([(0, 1000), (1080, 2500)], en, set(), set())
+    assert out[1] == (1080, 2500), "静音不到 200ms：当作对齐误差，不动"
+
+
+def test_snap_keeps_real_pause_after_interjection():
+    # 「あ、そうか」：あ 1.0–1.2s，停 0.3s，そうか 1.5–2.5s
+    en = _energy([(0, 800), (1000, 1200), (1500, 2500)])
+    spans = [(0, 800), (1000, 2500)]
+    out, _ = core.snap_to_speech(spans, en, set(), set())
+    assert out == spans, out
+
+
+def test_snap_loose_end_into_next_head():
+    en = _energy([(0, 1000), (1200, 2000)])
+    out, notes = core.snap_to_speech([(0, 1300), (1300, 2000)], en, set(), {0})
+    assert out == [(0, 1000), (1200, 2000)], out
+
+
+def test_edge_pauses():
+    assert core.edge_pauses(["あ、そういうことか"], "ja") == (True, False)
+    assert core.edge_pauses(["呪いは解ける"], "ja") == (False, False)
+    assert core.edge_pauses(["そういうことか、あ"], "ja") == (False, True)
+    assert core.edge_pauses(["あ、そうか"], "ja") == (True, True), "两边都是 4 字以内的短词"
+    assert core.edge_pauses(["- うん", "- じゃあ行こうか"], "ja") == (True, False)
+    assert core.edge_pauses(["Oh, I see."], "en") == (True, False)
+    assert core.edge_pauses(["I see, okay."], "en") == (False, True)
+    assert core.edge_pauses(["Hello there."], "en") == (False, False)
+
+
+def test_reading_key():
+    key = core.reading_keyer("ja")
+    assert key("カイ") == key("かい") and key("「はい」") == "はい"
+    if core.kakasi_reader() is not None:
+        assert key("嘘だ") == key("うそだ")
+    assert core.reading_keyer("en")("Hello, World") == "helloworld"
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in list(globals().items()):

@@ -280,6 +280,39 @@ def kakasi_reader():
     return lambda text: [(item["orig"], item["hira"]) for item in kks.convert(text)]
 
 
+_KATA_TO_HIRA = {chr(c): chr(c - 0x60) for c in range(0x30A1, 0x30F7)}
+
+
+def to_hiragana(s: str) -> str:
+    return "".join(_KATA_TO_HIRA.get(ch, ch) for ch in s)
+
+
+_KEYERS: dict[str, object] = {}
+
+
+def reading_keyer(lang: str):
+    """比较听写和字幕用的形式。日语先转成平假名读音（有 pykakasi 时），这样「嘘」和「うそ」、
+    「カイ」和「かい」算同一句；其他语言同 comparable()。"""
+    if lang in _KEYERS:
+        return _KEYERS[lang]
+    reader = kakasi_reader() if lang == "ja" else None
+    cache: dict[str, str] = {}
+
+    def key(text: str) -> str:
+        if text not in cache:
+            t = text
+            if reader is not None:
+                try:
+                    t = "".join(h for _, h in reader(text))
+                except Exception:  # noqa: BLE001
+                    t = text
+            cache[text] = to_hiragana(comparable(t)) if lang == "ja" else comparable(t)
+        return cache[text]
+
+    _KEYERS[lang] = key
+    return key
+
+
 # ---------------------------------------------------------------- 时间规则
 
 @dataclass
@@ -489,6 +522,119 @@ def voiced_offset_after(en: Energy, t_ms: int, limit_ms: int, max_dip_ms: int = 
                 break
         i += 1
     return offset
+
+
+def silence_runs(en: Energy, a_ms: int, b_ms: int, min_ms: int) -> list[tuple[int, int]]:
+    """[a_ms, b_ms) 里连续无声至少 min_ms 的段（毫秒，左闭右开）。"""
+    voiced = en.db > en.thresh
+    lo, hi = max(0, a_ms // 10), min(len(voiced), max(0, b_ms) // 10)
+    runs, start = [], None
+    for i in range(lo, hi):
+        if not voiced[i]:
+            if start is None:
+                start = i
+        else:
+            if start is not None and (i - start) * 10 >= min_ms:
+                runs.append((start * 10, i * 10))
+            start = None
+    if start is not None and (hi - start) * 10 >= min_ms:
+        runs.append((start * 10, hi * 10))
+    return runs
+
+
+def snap_to_speech(spans: list, en: Energy, loose_start: set[int], loose_end: set[int],
+                   min_sil: int = 150, min_sil_any: int = 200, max_edge: int = 300):
+    """对齐边界落在明显的静音里时，挪到声音的起止处。
+
+    spans[i] = (start, end) 毫秒或 (None, None)，按说话顺序。只在两种情况下动：
+    - 入点就在一段至少 min_sil_any 的静音里（任何条目）；
+    - 入点不可靠（loose_start：开头的字换过读音、或对齐器没给时间），入点之后只有不到 max_edge 的声音、
+      接着是至少 min_sil 的静音：这点声音多半是前一条的尾音，入点挪到静音之后的起声处；
+      前一条如果贴着这一条，它的出点改到这段声音结束处（静音开始处）。
+    出点对称处理。字幕里写明开头/结尾有停顿的（如「あ、そうか」）由调用方从 loose 里排除。
+    返回 (新 spans, notes)，notes[i] 是说明。
+    """
+    out = [tuple(x) for x in spans]
+    notes: dict[int, list[str]] = {}
+    n = len(out)
+
+    def prev_of(i):
+        return next((j for j in range(i - 1, -1, -1) if out[j][1] is not None), None)
+
+    def next_of(i):
+        return next((j for j in range(i + 1, n) if out[j][0] is not None), None)
+
+    for i in range(n):
+        s, e = out[i]
+        if s is None or e is None or e - s < 300:
+            continue
+        runs = silence_runs(en, s, e - 100, min_sil)
+        if runs:
+            r0, r1 = runs[0]
+            lead = r0 - s
+            if r1 < e - 100 and ((lead <= 20 and r1 - r0 >= min_sil_any) or (lead <= max_edge and i in loose_start)):
+                p = prev_of(i)
+                if lead > 20 and p is not None and out[p][1] >= s - 50 and r0 - out[p][0] >= 200 \
+                        and out[p][1] != r0:
+                    notes.setdefault(p, []).append(f"后一条开头那段声音其实是这一条的尾音，出点 {out[p][1]}→{r0}ms")
+                    out[p] = (out[p][0], r0)
+                what = "入点落在静音里" if lead <= 20 else f"入点后只有 {lead}ms 声音、接着 {r1 - r0}ms 静音"
+                notes.setdefault(i, []).append(f"{what}，入点挪到起声处 {s}→{r1}ms")
+                s = r1
+                out[i] = (s, e)
+        runs = silence_runs(en, s + 100, e, min_sil)
+        if runs:
+            r0, r1 = runs[-1]
+            trail = e - r1
+            if r0 > s + 100 and ((trail <= 20 and r1 - r0 >= min_sil_any) or (trail <= max_edge and i in loose_end)):
+                q = next_of(i)
+                if trail > 20 and q is not None and out[q][0] <= e + 50 and out[q][1] - r1 >= 200 \
+                        and out[q][0] != r1:
+                    notes.setdefault(q, []).append(f"前一条结尾那段声音其实是这一条的开头，入点 {out[q][0]}→{r1}ms")
+                    out[q] = (r1, out[q][1])
+                what = "出点落在静音里" if trail <= 20 else f"出点前只有 {trail}ms 声音、之前是 {r1 - r0}ms 静音"
+                notes.setdefault(i, []).append(f"{what}，出点挪到收声处 {e}→{r0}ms")
+                out[i] = (s, r0)
+    return out, notes
+
+
+_PAUSE_CJK = set("、，,。．.…‥！!？?・〜~―—─ 　")
+_PAUSE_LATIN = set(",.;:!?…—–")
+
+
+def edge_pauses(lines: list[str], lang: str, brackets: str = "auto", n_cjk: int = 4) -> tuple[bool, bool]:
+    """字幕里写明了开头 / 结尾有停顿：开头一个短词后面跟着标点（「あ、そうか」「Oh, I see」），
+    或者双人排版时第一行 / 最后一行只有一个短词。返回 (开头有停顿, 结尾有停顿)。"""
+    cjk = lang in CJK_LANGS
+    pause = _PAUSE_CJK if cjk else _PAUSE_LATIN
+    parts = [spoken_text([ln], lang, brackets) for ln in lines]
+    parts = [x for x in parts if comparable(x)]
+    if not parts:
+        return False, False
+
+    def short(x: str) -> bool:
+        return len(comparable(x)) <= n_cjk if cjk else len(x.split()) <= 1
+
+    def pause_after_first_word(x: str) -> bool:
+        letters = words = 0
+        in_word = False
+        for idx, ch in enumerate(x):
+            if unicodedata.category(ch)[0] in "LN":
+                letters += 1
+                if not in_word:
+                    words += 1
+                in_word = True
+                if (cjk and letters > n_cjk) or (not cjk and words > 1):
+                    return False
+            else:
+                in_word = False
+                if ch in pause and letters:
+                    return bool(comparable(x[idx:]))
+        return False
+
+    head = pause_after_first_word(parts[0]) or (len(parts) > 1 and short(parts[0]))
+    tail = pause_after_first_word(parts[-1][::-1]) or (len(parts) > 1 and short(parts[-1]))
+    return head, tail
 
 
 # ---------------------------------------------------------------- 源字幕顺序
