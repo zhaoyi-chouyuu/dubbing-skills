@@ -7,7 +7,7 @@
 | `dubbing-script-preparation` | 配音素材发现、准备与匿名 Speaker 草稿（beta1.6） |
 | `dubbing-script-automation` | 配音台本自动化（beta1.6），交付三份日文 Excel |
 | `dubbing-vocal-assembly` | 按台本/字幕逐句剪辑并对齐配音 |
-| `subtitle-align-skill-gpu` | V26 字幕时间码对齐（WhisperX GPU） |
+| `subtitle-align-skill-gpu` | 字幕时间码对齐：新版默认 Cohere Transcribe 2.0 强制对齐（Nano 省显存，MFA 轻量备选）；说「用传统版」走 V26（WhisperX / Qwen） |
 | `shortdrama-text-standards` | 短剧字幕文本规范与质检 |
 | `cms-jp-postdub-subtitle-formatting` | 配音后日文字幕格式整理 |
 | `cosyvoice3-voice-cloning` | CosyVoice3 声音克隆 WebUI |
@@ -26,6 +26,20 @@
 ```powershell
 python dubbing-script-preparation\scripts\test_subtitle_segmentation.py
 python dubbing-script-automation\scripts\test_experimental_track.py
+```
+
+### 字幕对齐：新版 / 传统版
+
+`subtitle-align-skill-gpu` 里有两个版本，每次任务只用一个：
+
+- **新版（默认）**：Cohere Transcribe 2.0 强制对齐，2B 默认，显存紧张用 Nano，没有显卡或要轻量时用 MFA。传统版为了弥补 Whisper 缺陷而加的步骤都去掉了，改为生成 QC 标记供人复核。见 `subtitle-align-skill-gpu/references/new-workflow.md`。
+- **传统版**：DeepSeek V26（WhisperX + wav2vec2，可选 Qwen），说「用传统版 / V26 / Whisper / Qwen」时使用，内容和以前一样。
+
+离线测试（不需要显卡；在 WSL 里用新版的 Python 跑，需要 ffmpeg）：
+
+```bash
+~/miniconda/envs/cohere-asr/bin/python subtitle-align-skill-gpu/new/tests/test_core.py
+~/miniconda/envs/cohere-asr/bin/python subtitle-align-skill-gpu/new/tests/test_pipeline.py
 ```
 
 ## 在另一台电脑上安装
