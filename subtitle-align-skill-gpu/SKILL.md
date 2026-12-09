@@ -2,7 +2,7 @@
 name: subtitle-align-skill-gpu
 description: Align subtitle timecodes to dubbing audio (Japanese first; English, Chinese and Korean also work) while keeping every subtitle's text, line breaks, count and order unchanged, and produce per-episode SRT plus QC reports. Default is the new version (Cohere Transcribe 2.0 forced alignment, Nano for low VRAM, MFA as the lightweight fallback). The traditional DeepSeek V26 Whisper/Qwen workflow runs only when the user asks for 传统版, V26, Whisper or Qwen.
 metadata:
-  version: new-1.3-2026-12-09 (traditional V26-2026-11-11)
+  version: new-1.4-2026-12-09 (traditional V26-2026-11-11)
 ---
 
 # 字幕对齐：新版（Cohere / MFA，默认）+ 传统版（Whisper / Qwen）

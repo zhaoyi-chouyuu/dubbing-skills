@@ -320,7 +320,7 @@ class Rules:
     min_dur: int = 400        # 最短时长（与传统版一致）
     min_gap: int = 33         # 顺序对白最小间隔
     lead_in: int = 0          # 入点提前量（默认贴着声音）
-    lead_out: int = 100       # 出点延后量（传统版实际约 +0.05~0.10s）
+    lead_out: int = 0         # 出点延后量：默认贴着声音结束（2026-12-09 实测 0 最准）
 
 
 def apply_rules(raw: list[tuple[int, int]], rules: Rules, audio_ms: int,
