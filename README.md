@@ -1,6 +1,6 @@
-# Claude Code 短剧配音 Skills
+# 短剧配音工作指南与 Skills
 
-日语短剧配音与字幕相关的 Claude Code skills（由 Codex 版本迁移并适配 Claude Code）。
+本仓库记录日语短剧配音与字幕的共用流程、工具和验收规则，并提供可安装的技能与脚本。安装示例使用 Claude Code，本机 Codex 可沿用其宿主适配。
 
 | Skill | 用途 |
 |---|---|
@@ -49,10 +49,10 @@ python dubbing-script-automation\scripts\test_experimental_track.py
 `~/.claude/skills` 目录不存在或为空时，直接克隆到该位置：
 
 ```powershell
-gh repo clone zhaoyi-chouyuu/claude-dubbing-skills "$env:USERPROFILE\.claude\skills"
+gh repo clone zhaoyi-chouyuu/dubbing-skills "$env:USERPROFILE\.claude\skills"
 ```
 
-之后更新：
+已有其他技能时，把仓库克隆到独立目录，再将需要的技能文件夹安装到宿主加载的位置。直接克隆安装后，在对应仓库目录更新：
 
 ```powershell
 git -C "$env:USERPROFILE\.claude\skills" pull
