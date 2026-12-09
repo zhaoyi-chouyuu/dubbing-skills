@@ -2,6 +2,8 @@
 
 本流程只用于本剪辑 skill 的原音听辨。ASR 与台本、字幕表意一致的普通对白沿用逐句匹配。ASR 无词、实词不同、有增删、疑似错读人名或否定词、人工标疑，以及**每个短叹气、感叹词和非语言反应**，使用 Antigravity 的 `gemini-4-hydrogen-low --effort low`。程序忽略空格、标点、全半角及等读平片假名差异；其余文字差异保守送复听。同句有多个反应时，依照 [目标登记与成品复测](output-verification.md) 登记各自 ID。词表只辅助查漏，不能代替听演员整轨和核对反应清单。
 
+以下为当前 Whisper 正式验收路径。选择 [Qwen 试跑](qwen-models.md) 时保留实际模型标识，仍按听审要求独立保存与核对原音证据。现有缓存验收入口只识别 Whisper 的证据格式。
+
 1. **用固定模型转写演员整轨。** 日语 ASR 使用 Whisper large-v3-turbo 的本地 faster-whisper 转换权重；优先 CUDA FP16。先运行 `transcribe-source --audio actor.wav --cache-dir asr-cache`，获得整轨日语原始转写与词时间戳。命令不开 VAD，不给台本文字提示；检测设备、模型指纹和使用 CPU 的原因均写入缓存。按波形与内容确定每个事件的源焦点后，使用同一命令加 `--spans spans.tsv --observations observations.tsv`，读取已有缓存导出逐条 ASR。spans.tsv 每行包含 cue_id、source_start、source_end 和可选 review_reason，窗口用演员录音时间；相对路径均以相应表格目录为基准。对齐不可靠、ASR 低置信或词跨界会进入复听。
 
    **保存原始候选。** 在已准备的 `targets.tsv` 对应范围内建 `observations.tsv`。每个原子 cue 或反应各一行，连读也保留独立 ID。逐条记录 cue_id、source_path、source_start、source_end、raw_asr 和 review_reason；导出命令同时绑定 ASR 模型、缓存路径和哈希。路径可相对于表，起止是演员源轨秒数。引用导出的原始 ASR；没有词时导出为空。语义、读音、归属或异常波形可疑时在 `review_reason` 写明，即使 ASR 字面相同也会复听。强制对齐可辅助定位，原始 ASR 必须来自上述模型。不得用台本文字覆盖 ASR 来消除差异。

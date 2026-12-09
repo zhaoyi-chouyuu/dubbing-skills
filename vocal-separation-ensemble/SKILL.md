@@ -18,10 +18,8 @@ The wrapper batches inputs in one process, loads the selected model once, and em
 Run the PowerShell wrapper for one or more audio/video files, or a folder containing them:
 
 ~~~powershell
-& 'C:\Users\zhao-\.claude\skills\vocal-separation-ensemble\scripts\run.ps1' -Input "F:\project\01_original" -OutDir "F:\project\03_BGM_video"
+.\scripts\run.ps1 -Input "F:\project\01_original" -OutDir "F:\project\03_BGM_video"
 ~~~
-
-Batch separation is a long GPU job: run it with the PowerShell tool's `run_in_background: true` and check the output when notified.
 
 - Audio input produces <source>_BGM.wav.
 - Video input produces <source>.mp4 with the original video and BS-Roformer's instrumental stem as the new audio track.
@@ -32,7 +30,7 @@ Batch separation is a long GPU job: run it with the PowerShell tool's `run_in_ba
 By default, the video stream is copied unchanged for speed. If the destination folder uses a required resolution, opt in to re-encoding:
 
 ~~~powershell
-& 'C:\Users\zhao-\.claude\skills\vocal-separation-ensemble\scripts\run.ps1' -Input "F:\project\01_original\episode.mp4" -OutDir "F:\project\03_BGM_video" -Scale "1440:2560"
+.\scripts\run.ps1 -Input "F:\project\01_original\episode.mp4" -OutDir "F:\project\03_BGM_video" -Scale "1440:2560"
 ~~~
 
 For CUDA systems, -UseAutocast is an optional speed setting; use it only after confirming that the output quality is acceptable for the project.
@@ -43,12 +41,12 @@ To output the vocal stem rather than BGM, pass `-Stem Vocals`; this selects MelB
 
 ## Advanced Dual-Model Ensemble
 
-`C:\Users\zhao-\.claude\skills\vocal-separation-ensemble\scripts\auto_ensemble_separator.py` remains available for an explicitly requested BS-Roformer + MelBand vocal ensemble. It is for clean vocal-reference preparation, not the normal BGM-video path. Do not use it by default, and do not invoke it once per file for a batch.
+scripts\auto_ensemble_separator.py remains available for an explicitly requested BS-Roformer + MelBand vocal ensemble. It is for clean vocal-reference preparation, not the normal BGM-video path. Do not use it by default, and do not invoke it once per file for a batch.
 
 ## Local Runtime
 
 - WSL distribution: Ubuntu
-- Audio-separator: /mnt/e/AI_Models/miniconda_envs/cosyvoice310/bin/audio-separator
+- Audio-separator 可通过 -AudioSeparatorWsl 或 AUDIO_SEP_BIN 指向 WSL 中可执行的绝对路径；模型根目录用 -AiModelsRootWsl 指定。
 - MelBand model: /mnt/e/AI_Models/UVR/models/roformer/vocal_melband/vocals_mel_band_roformer.ckpt
 - WSL FFmpeg is used to extract audio from video and mux finished BGM video.
 

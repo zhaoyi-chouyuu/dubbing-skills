@@ -8,6 +8,8 @@
 | `dubbing-script-automation` | 配音台本自动化（beta1.6），交付三份日文 Excel |
 | `dubbing-vocal-assembly` | 按台本/字幕逐句剪辑并对齐配音 |
 | `subtitle-align-skill-gpu` | 字幕时间码对齐：新版默认 Cohere Transcribe 2.0 强制对齐（Nano 省显存，MFA 轻量备选）；说「用传统版」走 V26（WhisperX / Qwen） |
+| `shortdrama-translation-subtitle` | 按原轴翻译成日文观看字幕或配音字幕，交付全剧角色卡与 QC |
+| `anime-jp-zh-subtitles-test` | 日语动画原声听写、字幕文字归属与校对 |
 | `shortdrama-text-standards` | 短剧字幕文本规范与质检 |
 | `cms-jp-postdub-subtitle-formatting` | 配音后日文字幕格式整理 |
 | `cosyvoice3-voice-cloning` | CosyVoice3 声音克隆 WebUI |
@@ -58,12 +60,24 @@ git -C "$env:USERPROFILE\.claude\skills" pull
 
 安装或更新后需新开一个 Claude Code 会话才会加载。
 
-## 运行环境要求
+## 跨电脑工作指南
 
-Skill 文件可以直接同步，但脚本依赖本机环境。另一台电脑需要具备相同配置，否则需修改各 `SKILL.md` 中的路径：
+按手头素材选择入口。已有正确 SRT 只改时间时，直接进入字幕对齐。已有最终台本和分角色录音时，从配音剪辑开始。
 
-- Windows 用户目录为 `C:\Users\zhao-`（路径写死在各 `SKILL.md` 中）
-- `E:\AI_Models`：模型与 Windows Python 环境 `envs\windows\speaker-evidence312`
-- WSL2 Ubuntu，conda 环境 `/home/zhaoyi/miniconda/envs/stable-ai`
-- NVIDIA GPU（CUDA）
-- 字幕对齐工作目录 `E:\短剧配音字幕对齐`
+| 阶段和输入 | 默认工具与分支 | 交给下一阶段的结果 |
+|---|---|---|
+| 外语 SRT → 日语字幕 | shortdrama-translation-subtitle 结合 shortdrama-text-standards；默认观看模式，配音模式另查可说时长。用原片核实说话人相关译义 | 保留时间轴的逐集日文 SRT、角色卡、QC；缺原片的复核项单列 |
+| 原片与字幕 → 台本 | preparation 建匿名 Speaker 底稿，记录标准或实验方案。用户确认准备包后，automation 用声纹、对白、画面判断角色，必要时用 TalkNet 辅证；首集确认、独立盲审和交付检查见各入口 | 已审角色映射及三份日文 Excel |
+| 分角色录音 → 逐集配音 | vocal-assembly 按录音是否跨集、是否已粗对位选模式；默认 Whisper large-v3-turbo 配合波形找句。Qwen3-ASR 与 ForcedAligner 仅供指定试跑 | 重开成品 WAV，逐句核对开口、尾音与反应声，实际试听且放行检查通过后交付 |
+| 音视频 → 人声或 BGM | vocal-separation-ensemble 用 WSL audio-separator、FFmpeg。BGM 默认 BS-Roformer，人声默认 MelBand，双模型仅在明确指定时运行 | 请求的音轨或换轨视频，视频检查流及片长 |
+| 正确 SRT 和配音 → 校时 | subtitle-align-skill-gpu 默认 Cohere 2B，低显存可选 Nano。连续低匹配段按条件尝试 MFA，CPU 也可显式选择 MFA。传统 V26 单独选择 | 逐集 SRT 与 QC，保留条数、顺序、换行和正文。1.4 默认尾延长 0 ms，能量修正单端移动超过 300 ms 标记 EDGE_MOVED |
+| 配音后日文字幕 → 排版 | shortdrama-text-standards 定义文字规范；CMS 交付另走 cms-jp-postdub-subtitle-formatting 的格式检查 | 逐集成品及格式审核结果 |
+
+### 在目标电脑定位工具
+
+1. 从宿主实际加载的 skill 目录运行。准备与台本自动化、翻译与文字规范分别成对安装在同一父目录。Claude Code 示例使用用户目录下的 .claude/skills；Codex 使用其已配置的技能目录。审阅人记录使用实际宿主身份。
+2. 先确定项目输入、独立输出、模型根目录及 Windows/WSL 各自的 Python。各参考文件中已有的盘符、conda 环境名和显卡型号属于部署示例。Windows 路径传给 WSL 前使用 wslpath 转换。优先复用已验证的 GPU 环境与模型。
+3. 分离器通过 -Distro、-AiModelsRootWsl、-AudioSeparatorWsl 和 -FfmpegWsl 指定安装位置。字幕新版先在技能目录执行 bash new/check_env_new.sh，按需设置 COHERE_PY、COHERE_MODEL_DIR、COHERE_NANO_MODEL_DIR、MFA_BIN、MFA_ROOT_DIR；运行时用所选 Python 并核对入口帮助中的模型参数。日语 MFA 需要声学模型和词典 japanese_mfa。
+4. 传统 V26 单独检查它的引擎和 Whisper/Qwen 环境。台本声纹、TalkNet、动画听写、Qwen 试跑、TTS 和声音克隆仅在选择对应流程时准备。运行各入口的环境检查和小样，记录实际工具版本、模型、设备与输出位置。
+
+台本 WSL 启动器支持 PowerShell 环境变量 DUBBING_WSL_PYTHON 或 -Python。翻译阶段的音高提示用 NumPy、librosa、soundfile；视频抽帧用 OpenCV、Pillow，配音时长估算用 pyopenjtalk。这些工具按需加载。V26 的 V26_ENGINE_DIR 指向包含 master_aligner_v26.py 和 engine.sha256 的锁定引擎目录；旧引擎的标准预检沿用原有模型与素材目录布局，使用其他挂载点时先映射对应目录，再运行严格预检。

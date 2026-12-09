@@ -4,7 +4,7 @@ param(
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$ScriptArguments,
     [string]$Distro = "Ubuntu",
-    [string]$Python = "/home/zhaoyi/miniconda/envs/stable-ai/bin/python"
+    [string]$Python = $env:DUBBING_WSL_PYTHON
 )
 
 $ErrorActionPreference = "Stop"
@@ -22,6 +22,12 @@ function Convert-ToWslPath([string]$Value) {
         return "/mnt/$drive/$tail"
     }
     return $Value
+}
+
+if (-not $Python) {
+    $linuxHome = & wsl.exe -d $Distro -- printenv HOME
+    if ($LASTEXITCODE -ne 0 -or -not $linuxHome) { throw "Cannot resolve WSL home in $Distro" }
+    $Python = "$($linuxHome.Trim())/miniconda/envs/stable-ai/bin/python"
 }
 
 $wslScript = Convert-ToWslPath $Script

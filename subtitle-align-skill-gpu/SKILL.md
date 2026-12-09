@@ -42,7 +42,7 @@ metadata:
 - cohere-asr 里要装 `pykakasi`：Cohere 不认识的罕用汉字（呪、嘘等）靠它换成读音再对齐；听写和字幕也靠它都转成读音再比较，「嘘」和「うそ」不会被当成对不上。`check_env_new.sh` 会检查。
 
 ```bash
-SK=/mnt/c/Users/zhao-/.claude/skills/subtitle-align-skill-gpu
+SK="$PWD"  # 在已安装的 subtitle-align-skill-gpu 目录运行
 PY=~/miniconda/envs/cohere-asr/bin/python
 bash $SK/new/check_env_new.sh                      # 只读检查，FAIL 先停下处理
 

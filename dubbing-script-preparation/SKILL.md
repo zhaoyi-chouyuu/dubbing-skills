@@ -104,8 +104,8 @@ Do not create the formal client-facing `登場人物設定表.xlsx` during prepa
 Use WSL2 Ubuntu and the RTX GPU for anonymous diarization and voice-model work. Keep lightweight discovery, workbook, JSON, and subtitle operations on Windows when they do not invoke acoustic models. The PowerShell launcher translates Windows drive paths to `/mnt/<drive>/...`, keeps temporary model work under WSL `/tmp`, and invokes the installed skill files through their mounted Windows paths:
 
 ```powershell
-$PYTHON = 'E:\AI_Models\envs\windows\speaker-evidence312\Scripts\python.exe'
-$SKILLS_ROOT = 'C:\Users\zhao-\.claude\skills'
+$PYTHON = (Get-Command python).Source  # Activate the acoustic environment first.
+$SKILLS_ROOT = (Join-Path $env:USERPROFILE '.claude/skills')
 $DISCOVER = "$SKILLS_ROOT\dubbing-script-preparation\scripts\prepare_from_project.py"
 $PREPARE = "$SKILLS_ROOT\dubbing-script-preparation\scripts\prepare_package.py"
 $ANONYMOUS_DRAFT = "$SKILLS_ROOT\dubbing-script-preparation\scripts\anonymous_speaker_draft.py"
@@ -119,7 +119,7 @@ $FFMPEG = '/usr/bin/ffmpeg'
 $FFMPEG_WINDOWS = 'E:\AI_Models\RVC\RVC20240604Nvidia50x0\ffmpeg.exe'
 ```
 
-The WSL runtime is `/home/zhaoyi/miniconda/envs/stable-ai/bin/python`; `--device auto` selects the RTX 4070 and falls back to CPU only when CUDA is unavailable. Models stay on `E:` and are reused through `/mnt/e`. Do not copy them into WSL. Do not use the Microsoft Store `python3` launcher or the general Python 3.14 installation for acoustic work. The Windows Python above remains the direct fallback. Run preflight before writing output.
+Set DUBBING_WSL_PYTHON in PowerShell or pass -Python to the wrapper for your WSL acoustic environment. Reuse the installed models via their mounted paths. With --device auto, verify the selected device in preflight. Set $PYTHON to your Windows acoustic Python for native commands.
 
 Claude Code runs each PowerShell tool call in a fresh session, so variables do not persist between calls. Prepend the variable assignments each command needs to that same call. Run diarization, package builds, and other long GPU jobs with `run_in_background` (or a long `timeout`), and check their output when notified instead of polling.
 

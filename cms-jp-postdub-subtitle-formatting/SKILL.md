@@ -38,7 +38,7 @@ Read [CMS format requirements](references/cms-format-requirements.md) before eve
 Example audit command:
 
 ```powershell
-& 'E:\AI_Models\envs\windows\speaker-evidence312\Scripts\python.exe' 'C:\Users\zhao-\.claude\skills\cms-jp-postdub-subtitle-formatting\scripts\audit_subtitles.py' <字幕目录> --report <字幕格式质检报告.csv>
+& 'E:\AI_Models\envs\windows\speaker-evidence312\Scripts\python.exe' (Join-Path $env:USERPROFILE '.claude/skills/cms-jp-postdub-subtitle-formatting/scripts/audit_subtitles.py') <字幕目录> --report <字幕格式质检报告.csv>
 ```
 
 Do not use the bare `python3` (Microsoft Store launcher) or `python` (general Python 3.14) on this machine.

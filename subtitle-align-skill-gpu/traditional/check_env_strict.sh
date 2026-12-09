@@ -3,7 +3,12 @@
 set -euo pipefail
 SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PY="$HOME/miniconda/envs/stable-ai/bin/python"
-CANONICAL="/mnt/c/Users/zhao-/.dsh/skills/subtitle-align-skill-gpu"
+if [[ -n "${V26_ENGINE_DIR:-}" ]]; then
+  CANONICAL="$V26_ENGINE_DIR"
+else
+  win_profile="$(cmd.exe /d /c 'echo %USERPROFILE%' | tr -d '\r')"
+  CANONICAL="$(wslpath -u "$win_profile")/.dsh/skills/subtitle-align-skill-gpu"
+fi
 LOG_FILE="$(mktemp)"
 trap 'rm -f -- "$LOG_FILE"' EXIT
 

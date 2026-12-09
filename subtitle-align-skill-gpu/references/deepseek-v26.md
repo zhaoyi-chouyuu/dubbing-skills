@@ -40,7 +40,7 @@ wsl -d Ubuntu -- bash /path/to/script.sh
 | Python | `~/miniconda/envs/stable-ai/bin/python`（3.11.15，含 torch/whisperx/faster-whisper/pysrt/librosa） |
 | 缓存 | `export XDG_CACHE_HOME=/mnt/e/AI_Models` |
 | 路径映射 | `E:\短剧配音字幕对齐\` → `/mnt/e/短剧配音字幕对齐`；`C:\Users\zhao-\.dsh\` → `/mnt/c/Users/zhao-/.dsh` |
-| 引擎 | `/mnt/c/Users/zhao-/.dsh/skills/subtitle-align-skill-gpu/master_aligner_v26.py` |
+| 引擎 | `$V26_ENGINE_DIR/master_aligner_v26.py` |
 
 **执行纪律：**
 1. 复杂命令（含引号/中文/括号）先写成 `.sh` 落盘再执行，不要塞进 `-c`。
@@ -50,7 +50,7 @@ wsl -d Ubuntu -- bash /path/to/script.sh
 **开工前必跑一次：**
 
 ```bash
-bash /mnt/c/Users/zhao-/.dsh/skills/subtitle-align-skill-gpu/check_env.sh
+bash "$V26_ENGINE_DIR/check_env.sh"
 ```
 
 任何一项 FAIL 就停下修环境，不要带着错环境跑批（GPU 掉了会退化成 CPU，30 分钟的活会变成 3 小时）。
@@ -94,7 +94,7 @@ curl -c /tmp/giga.txt -L -s -A "Mozilla/5.0" "https://44.gigafile.nu/<ID>" > /de
 curl -b /tmp/giga.txt -C - -L "https://44.gigafile.nu/download.php?file=<ID>" -o <保存路径>
 
 # Google Drive（自动归位到 vocal/ 与 subtitle(no alignment)/）
-bash /mnt/c/Users/zhao-/.dsh/skills/subtitle-align-skill-gpu/gd_download.sh "<文件夹链接>"
+bash "$V26_ENGINE_DIR/gd_download.sh" "<文件夹链接>"
 ```
 
 SRT 用 `gdown`，WAV 用 `curl`（gdown 会限流）。
@@ -117,7 +117,7 @@ ls -1 "$BASE/vocal/<剧名>" "$BASE/subtitle(no alignment)/<剧名>"
 
 ```bash
 PY=~/miniconda/envs/stable-ai/bin/python
-$PY /mnt/c/Users/zhao-/.dsh/skills/subtitle-align-skill-gpu/validate_srt.py \
+"$PY" "$V26_ENGINE_DIR/validate_srt.py" \
   --self "$BASE/subtitle(no alignment)/<剧名>/01.srt"
 ```
 
@@ -128,8 +128,9 @@ $PY /mnt/c/Users/zhao-/.dsh/skills/subtitle-align-skill-gpu/validate_srt.py \
 引擎调用模板（写进 `run_v26_<剧名>_<范围>.py`）：
 
 ```python
+import os
 import sys
-sys.path.insert(0, "/mnt/c/Users/zhao-/.dsh/skills/subtitle-align-skill-gpu")  # 用锁定版引擎，别用 workspace 里的浮动副本
+sys.path.insert(0, os.environ["V26_ENGINE_DIR"])  # 用锁定版引擎，别用 workspace 里的浮动副本
 import master_aligner_v26 as M
 
 subs, results, y, sr, chars, islets = M.align_one(wav, srt, out, vad_mode="hybrid")
@@ -213,7 +214,7 @@ $PY .../validate_srt.py "$BASE/subtitle(no alignment)/<剧名>/01.srt" "$BASE/ou
 
 1) 先跑 check_env.sh，任何 FAIL 立即回报，不要继续。
 2) 写 /mnt/c/Users/zhao-/.dsh/tmp/run_v26_<剧名>_<起>_<止>.py，sys.path 指向
-   /mnt/c/Users/zhao-/.dsh/skills/subtitle-align-skill-gpu，逐集调用
+   $V26_ENGINE_DIR，逐集调用
    align_one(wav, srt, out, vad_mode="hybrid") + quality_check_and_autofix(...)
 3) 输出到 /mnt/e/短剧配音字幕对齐/output/<剧名>/，命名 <片名>_<集数>_speedy_V26.srt
 4) 每集跑完立刻执行 validate_srt.py <原始> <成品>，把结果贴进回报。
@@ -227,7 +228,7 @@ $PY .../validate_srt.py "$BASE/subtitle(no alignment)/<剧名>/01.srt" "$BASE/ou
 
 ```bash
 PY=~/miniconda/envs/stable-ai/bin/python
-V=/mnt/c/Users/zhao-/.dsh/skills/subtitle-align-skill-gpu/validate_srt.py
+V=$V26_ENGINE_DIR/validate_srt.py
 
 $PY $V --self <原始.srt>                 # 单文件：结构 + 块内重复 + 时长
 $PY $V <原始.srt> <成品.srt>             # 双文件：文本一致性 + 覆盖率 + 重叠 + 时长
@@ -264,7 +265,7 @@ $PY $V <原始.srt> <成品.srt>             # 双文件：文本一致性 + 覆
 同步引擎（改完本目录后执行）：
 
 ```bash
-SK=/mnt/c/Users/zhao-/.dsh/skills/subtitle-align-skill-gpu
+SK=$V26_ENGINE_DIR
 cp -p "$SK/master_aligner_v26.py" ~/.openclaw/workspace/master_aligner_v26.py
 cp -p "$SK/master_aligner_v26.py" "/home/zhaoyi/.openclaw/workspace/skills/subtitle-align-skill(GPU)/"
 cp -p "$SK/master_aligner_v26.py" /mnt/c/Users/zhao-/.agents/skills/subtitle-align-skill-gpu/

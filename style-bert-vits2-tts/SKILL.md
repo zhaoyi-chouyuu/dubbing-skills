@@ -15,7 +15,7 @@ This skill provides a CLI client that:
 
 - API: `http://127.0.0.1:5000`
 - WSL distro: `Ubuntu`
-- WSL python: `/home/zhaoyi/miniconda/envs/stable-ai/bin/python`
+- WSL python: `~/miniconda/envs/stable-ai/bin/python`
 - Model root (WSL): `/mnt/e/AI_Models/StyleBertVITS2`
 - Default output (Windows): `E:\AI_Models\StyleBertVITS2\outputs\...wav`
 
@@ -27,7 +27,7 @@ Health check:
 
 ```powershell
 $PYTHON = 'E:\AI_Models\envs\windows\speaker-evidence312\Scripts\python.exe'
-$TTS = 'C:\Users\zhao-\.claude\skills\style-bert-vits2-tts\scripts\style_bert_vits2_tts.py'
+$TTS = (Join-Path $env:USERPROFILE '.claude/skills/style-bert-vits2-tts/scripts/style_bert_vits2_tts.py')
 & $PYTHON $TTS --health
 ```
 

@@ -25,7 +25,7 @@ WINDOWS_ROOT = Path(r"E:\AI_Models\tools\talknet-asd")
 WINDOWS_FFMPEG = Path(r"E:\AI_Models\RVC\RVC20240604Nvidia50x0\ffmpeg.exe")
 WINDOWS_PYTHON = Path(r"E:\AI_Models\envs\windows\speaker-evidence312\Scripts\python.exe")
 WSL_ROOT = Path("/mnt/e/AI_Models/tools/talknet-asd")
-WSL_PYTHON = Path("/home/zhaoyi/miniconda/envs/stable-ai/bin/python")
+WSL_PYTHON = Path.home() / "miniconda/envs/stable-ai/bin/python"
 DEFAULT_ROOT = Path(os.environ.get(
     "TALKNET_ROOT",
     str(WINDOWS_ROOT if os.name == "nt" else WSL_ROOT),

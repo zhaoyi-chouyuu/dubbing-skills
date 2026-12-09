@@ -17,6 +17,8 @@ param(
 
     [string]$AiModelsRootWsl = "/mnt/e/AI_Models",
 
+    [string]$AudioSeparatorWsl = $env:AUDIO_SEP_BIN,
+
     [string]$FfmpegWsl = "ffmpeg",
 
     [string]$Scale,
@@ -94,6 +96,14 @@ if ($duplicateBaseNames) {
     throw "Input basenames must be unique for batch output: $names"
 }
 
+if (-not $AudioSeparatorWsl) {
+    $AudioSeparatorWsl = "$AiModelsRootWsl/miniconda_envs/cosyvoice310/bin/audio-separator"
+}
+& wsl.exe -d $Distro --exec test -x $AudioSeparatorWsl
+if ($LASTEXITCODE -ne 0) {
+    throw "WSL audio-separator is not available at ${AudioSeparatorWsl}. Set -AudioSeparatorWsl to the installed executable."
+}
+
 $OutDir = [System.IO.Path]::GetFullPath($OutDir)
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
@@ -102,7 +112,6 @@ $preparedAudioDir = Join-Path $workRoot "prepared-audio"
 $stemsDir = Join-Path $workRoot "stems"
 New-Item -ItemType Directory -Force -Path $preparedAudioDir, $stemsDir | Out-Null
 
-$separatorWsl = "$AiModelsRootWsl/miniconda_envs/cosyvoice310/bin/audio-separator"
 $resolvedModel = if ($Model -eq "Auto") {
     if ($Stem -eq "Vocals") { "MelBand" } else { "BSRoformer" }
 } else {
@@ -143,7 +152,7 @@ try {
         }
     }
 
-    $separatorArgs = @($separatorWsl)
+    $separatorArgs = @($AudioSeparatorWsl)
     $separatorArgs += @($jobs | ForEach-Object { Convert-ToWslPath $_.Prepared })
     $separatorArgs += @(
         "--model_file_dir", $modelDirWsl,

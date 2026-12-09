@@ -13,13 +13,13 @@ This skill starts the Gradio WebUI from:
 ## Run (PowerShell)
 
 ```powershell
-& 'C:\Users\zhao-\.claude\skills\cosyvoice3-voice-cloning\scripts\start_webui.ps1' -Port 8000
+& (Join-Path $env:USERPROFILE '.claude/skills/cosyvoice3-voice-cloning/scripts/start_webui.ps1') -Port 8000
 ```
 
 Override model dir:
 
 ```powershell
-& 'C:\Users\zhao-\.claude\skills\cosyvoice3-voice-cloning\scripts\start_webui.ps1' -Port 8000 -ModelDir "E:\AI_Models\Fun-CosyVoice3-0.5B-2512"
+& (Join-Path $env:USERPROFILE '.claude/skills/cosyvoice3-voice-cloning/scripts/start_webui.ps1') -Port 8000 -ModelDir "E:\AI_Models\Fun-CosyVoice3-0.5B-2512"
 ```
 
 ## Notes

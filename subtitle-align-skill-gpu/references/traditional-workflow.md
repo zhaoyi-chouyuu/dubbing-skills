@@ -4,7 +4,7 @@
 >
 > 本版文件位置：引擎与环境检查在 `../traditional/`，两版共用的验收工具在 `../tools/`。2026-12-08 起由 Codex 版（V26-2026-11-11）同步而来，引擎语义未改。
 
-以 `C:/Users/zhao-/.dsh/skills/subtitle-align-skill-gpu/` 为引擎真源。执行前读 [完整同步的 DeepSeek 方法、参数与验收](deepseek-v26.md)。`../traditional/` 原样同步 `master_aligner_v26.py`、`engine.sha256`、`check_env.sh`，`../tools/` 原样同步 `validate_srt.py`、`gd_download.sh`；不采用旧 workspace 浮动入口，不反向覆盖真源。历史说明中 `271a6237…` 已过期，当前锁以实际 `engine.sha256` 为准；同步时为 `753c819822e98f3e83a7010533fd450ea69be3853babbc1a6cc515d01aef0e24`。
+以 `$V26_ENGINE_DIR/` 为引擎真源。执行前读 [完整同步的 DeepSeek 方法、参数与验收](deepseek-v26.md)。`../traditional/` 原样同步 `master_aligner_v26.py`、`engine.sha256`、`check_env.sh`，`../tools/` 原样同步 `validate_srt.py`、`gd_download.sh`；不采用旧 workspace 浮动入口，不反向覆盖真源。历史说明中 `271a6237…` 已过期，当前锁以实际 `engine.sha256` 为准；同步时为 `753c819822e98f3e83a7010533fd450ea69be3853babbc1a6cc515d01aef0e24`。
 
 以下宿主适配及用户明确的保护要求优先于同步手册中有冲突的绝对规则；不能把历史“全部重复必须为零”解释成删除真实对白的授权。
 
@@ -20,14 +20,14 @@
 1. 明确范围，备份源稿，整理逐集音频/对白映射，画面字另存。纯对齐冻结正文、条数、顺序和换行；需文字返修则先完成已授权文字修订，留原稿、证据和 ID 映射，再冻结新的对白基线。
 2. 在 WSL Ubuntu 运行 `traditional/check_env_strict.sh`，它调用原版 `check_env.sh`，拦截打印 FAIL 却返回0的情形，并强制检查依赖导入、CUDA和宿主/真源引擎锁。GPU 优先；失败先停 GPU 批次并记录，不能悄悄退 CPU。复杂命令写脚本落盘。普通文件检查可用 Windows Python，无需 GPU。沙盒权限按实际宿主处理，不照抄手册“本会话已开 danger-full-access”。
 3. 运行 `tools/validate_srt.py --self <input.srt>` 和 [极短夹带扫描](short-transition-review.md)。原稿不能空、坏块不能跳过。**Phase 0 会折叠相邻同文，包括 `- A/- A`**：真实重复、双人叠说先隔离；未验证的路径保留并记 needs_review。不可为 DUP=0 删除真实发话，不可将叠说串成顺序文本。可核验的逐发话/分轨处理后按原映射重组并复查；画面字不进音频引擎。
-4. `XDG_CACHE_HOME=/mnt/e/AI_Models`，使用 `~/miniconda/envs/stable-ai/bin/python`。导入 `/mnt/c/Users/zhao-/.dsh/skills/subtitle-align-skill-gpu`，核验锁、实际模块路径和 SHA256。用 `align_one(wav, srt, out, vad_mode="hybrid")`；不裸跑 `batch_process`。采用锁定版实际参数：长停顿≥1.5s切块；最短0.4s、顺序对白间隔33ms。
+4. `XDG_CACHE_HOME=/mnt/e/AI_Models`，使用 `~/miniconda/envs/stable-ai/bin/python`。导入 `$V26_ENGINE_DIR`，核验锁、实际模块路径和 SHA256。用 `align_one(wav, srt, out, vad_mode="hybrid")`；不裸跑 `batch_process`。采用锁定版实际参数：长停顿≥1.5s切块；最短0.4s、顺序对白间隔33ms。
 5. 按完整手册执行 `quality_check_and_autofix(...)` 生成 medium flagged 复听 QC 和 Auto-Fix 日志，运行前留 align_one 候选及 results 快照。它会覆盖候选并可能按空识别将时长压至0.5s，不能把启发式改动直接当语音结论；逐项核查声音与接缝后才定稿。anime test 的单 ASR/双 ASR 选择依其明确分支执行，未运行的 medium QC 如实记录，不伪称原版全部步骤已做。
 6. 运行 `tools/validate_srt.py <input> <output>`，再运行 `tools/check_delivery.py <input> <output>`。原版验证器对不足33ms的间隔、源稿坏块等存在盲区，补充工具必须同跑；它还按每条原文严格比较换行与空格。最终重组版再扫描极短残留、核验源映射、画面字和真实叠说边界。语音复核、全范围覆盖、QC 明细与 Auto-Fix 审核独立于脚本通过。
 7. 交付逐集 SRT、QC、未解决项、实际运行范围、引擎锁与最终哈希。原版 DUP 误报真实重复时留原版 FAIL 及证据，另记保护项，禁止宣称全 PASS；尚未完成保护路径或声音复核时不报整集完成。
 
 ## 常用检查
 
-共用验收工具在 `tools/` 下，WSL 路径：Claude Code 安装位置为 `/mnt/c/Users/zhao-/.claude/skills/subtitle-align-skill-gpu/tools/`；Codex 副本仍是平铺结构，位于 `/mnt/c/Users/zhao-/.agents/skills/subtitle-align-skill-gpu/`：
+共用验收工具在当前技能目录的 tools/ 下。
 
 ```text
 python validate_srt.py --self input.srt

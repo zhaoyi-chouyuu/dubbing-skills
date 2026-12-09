@@ -17,7 +17,7 @@ function Convert-ToWslPath([string]$p) {
 }
 
 function Escape-BashSQ([string]$s) {
-  return ($s -replace "'", "'\"'\"''")
+  return $s.Replace("'", "'" + [char]34 + "'" + [char]34 + "'")
 }
 
 $codeWsl = Convert-ToWslPath $CodeDir

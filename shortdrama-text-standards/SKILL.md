@@ -169,7 +169,7 @@ description: 短剧文字规范：整合短剧字幕合规标准与配音后字�
 
 ```powershell
 $PYTHON = 'E:\AI_Models\envs\windows\speaker-evidence312\Scripts\python.exe'
-$SKILL_DIR = 'C:\Users\zhao-\.claude\skills\shortdrama-text-standards'
+$SKILL_DIR = (Join-Path $env:USERPROFILE '.claude/skills/shortdrama-text-standards')
 
 # 全量字幕合规质检（严格执行<12字符、半角标点、双人无空格横杠检查）
 & $PYTHON "$SKILL_DIR\scripts\audit_subtitles.py" <字幕目录> --report <字幕质检报告.csv>

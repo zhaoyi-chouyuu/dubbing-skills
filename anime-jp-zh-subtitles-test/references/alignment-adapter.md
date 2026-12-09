@@ -4,7 +4,7 @@
 
 当前可用基础是 `subtitle-align-skill-gpu` 的 V26，不是原稿 Mac 的 `subtitle-alignment-jp/scripts/align_single.py`。这里说明复用边界，不声称新联合对齐适配器已经实现。
 
-DeepSeek 锁定 WSL 入口：`/mnt/c/Users/zhao-/.dsh/skills/subtitle-align-skill-gpu/master_aligner_v26.py`。调用前检查源码与签名，以实际安装版本为准：
+DeepSeek 锁定 WSL 入口：`$V26_ENGINE_DIR/master_aligner_v26.py`。调用前检查源码与签名，以实际安装版本为准：
 
 - `align_one(audio_path, srt_path, output_path, vad_mode="hybrid")`：自带 Phase 0 结构预处理；返回原字幕、结果、波形、采样率、字符时间线与 VAD 岛。
 - `quality_check_and_autofix(...)`：会修改结果并覆盖输出，不是只读 QC 接口。当前锁定版会因 WHISPER_EMPTY/SILENT 将字幕缩到 0.5 秒；本实验不得把这种操作当作复核结论。如该接口会加载另一 Whisper/Turbo/medium ASR，默认单模型模式下不调用；只有本次明确要求第二模型才启用。在授权分支也应拒绝启发式改时，或使用只读 QC 适配器。
@@ -20,6 +20,10 @@ DeepSeek 锁定 WSL 入口：`/mnt/c/Users/zhao-/.dsh/skills/subtitle-align-skil
 粗定位默认来自已核查的 Anime Whisper 原音输入窗口；仅明确选用 Turbo 时可用其 segments 辅助；旧字幕只提供找回上下文的线索，不能用原窄句框锁住有误入出点。Anime Whisper 默认提供主稿文字，其标点、生成块、窗口及词时间不作为断句或 timing 依据。断句结合确认文本的语义、原音停顿和说话人交接；任何 ASR 原生分段和原字幕断句均不自动视为最终字幕块。
 
 最终对白 timing 采用既有 V26 方法。先为完整授权范围建立应交付发话单位清单，逐集/分段执行全部单位的首轮对齐并保存处理记录；不能只挑异常行运行。句内旧边界不可靠时，将连续且同一顺序的日语合并为有声音粗定位的短块，保留单位/字符映射，联合对齐后拆回语义块。真实同时发声的不同人不能拼成一串顺序文本硬对齐，应在各自可核查范围分别处理后重组双人字幕；接口不支持且无法确认时记录失败/待核。画面字从音频输入中分离，逐条按当前视频帧核时，再合回最终 SRT。首轮后改字、补句或改断句只重算受影响范围及相邻接缝；失败保留粗范围和标记，不用 fill_unmatched_timings 的估计冒充匹配。
+
+### 回填和显示重组的失败边界
+
+同时发声的声部必须分开对齐；禁止把各声部和前后锚点拼成一段单调文本去求一个字符序列。低分、窗边吸附或失败的字符轴不能用来派生句内切点，也不能将整个台本句铺进粗场景窗的每个显示块。返回[文字来源防重](text-ownership.md)保存来源字符分配、明确连续显示与真实重复。用户只改文字/保留轴时不运行新对齐，不为凑原条数复制邻句。
 
 ## 波形归一化与时间映射
 
@@ -40,7 +44,7 @@ DeepSeek 锁定 WSL 入口：`/mnt/c/Users/zhao-/.dsh/skills/subtitle-align-skil
 
 ## DeepSeek 同步工具与执行门（2026-11-11）
 
-源目录 `/mnt/c/Users/zhao-/.dsh/skills/subtitle-align-skill-gpu`；宿主完整同步副本 `/mnt/c/Users/zhao-/.agents/skills/subtitle-align-skill-gpu`。以实际 `engine.sha256` 为准，文档历史 hash 不作为锁。先运行宿主 `check_env_strict.sh`（调用原版 `check_env.sh`，拦截打印的 FAIL 并强制检查依赖导入、CUDA及宿主/真源哈希锁）；原脚本部分 FAIL 不累加退出码，不能只看 exit=0。GPU 不可用时停止 GPU 批次，记录原因后才评估 CPU 备选。
+源目录 `$V26_ENGINE_DIR`；宿主完整同步副本 `<宿主技能目录>/subtitle-align-skill-gpu/traditional`。以实际 `engine.sha256` 为准，文档历史 hash 不作为锁。先运行宿主 `check_env_strict.sh`（调用原版 `check_env.sh`，拦截打印的 FAIL 并强制检查依赖导入、CUDA及宿主/真源哈希锁）；原脚本部分 FAIL 不累加退出码，不能只看 exit=0。GPU 不可用时停止 GPU 批次，记录原因后才评估 CPU 备选。
 
 导入只用源目录并核对 `M.__file__` 与 SHA256。调用 `align_one(..., vad_mode="hybrid")`；不裸跑浮动 `batch_process`。采用当前引擎实际值：停顿≥1.5秒切块、≥12秒且停顿≥0.5秒切块、25秒强制切、前后各2秒；Phase 5 最短0.4秒、间隔0.033秒。不得按旧文档改成0.5秒/50ms。
 

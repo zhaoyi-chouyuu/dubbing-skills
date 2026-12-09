@@ -96,13 +96,13 @@ The experimental track changes only how evidence is gathered and recorded. It ke
 
 ## Local runtime
 
-This installed Claude Code skill directory (`C:\Users\zhao-\.claude\skills\dubbing-script-automation`) is the sole source of truth and the permitted runtime for this skill. Do not discover, read, execute, compare, copy, synchronize, or fall back to any similarly named copy outside this directory, including the Codex copy under `C:\Users\zhao-\.agents\skills`. If this installed skill is missing or invalid, stop with an actual runtime blocker instead of substituting another copy.
+Run the installed copy of this skill and its sibling dubbing-script-preparation. Resolve both from the active installation root.
 
 Use WSL2 Ubuntu and the RTX GPU for CAM++, ECAPA512, ResNet34, and TalkNet. Keep workbook, JSON, review, and delivery scripts on Windows unless they directly invoke those models. The PowerShell launcher translates Windows drive paths, runs the installed skill file through `/mnt/c`, and keeps large temporary frame/audio work in WSL `/tmp`:
 
 ```powershell
-$PYTHON = 'E:\AI_Models\envs\windows\speaker-evidence312\Scripts\python.exe'
-$SKILL_DIR = 'C:\Users\zhao-\.claude\skills\dubbing-script-automation'
+$PYTHON = (Get-Command python).Source  # Activate the acoustic environment first.
+$SKILL_DIR = (Join-Path $env:USERPROFILE '.claude/skills/dubbing-script-automation')
 $TOOL = "$SKILL_DIR\scripts\dubbing_tool.py"
 $VOICE_TOOL = "$SKILL_DIR\scripts\voice_evidence.py"
 $VOICE_ENSEMBLE = "$SKILL_DIR\scripts\voice_ensemble.py"
@@ -116,7 +116,7 @@ $FFMPEG = '/usr/bin/ffmpeg'
 $FFMPEG_WINDOWS = 'E:\AI_Models\RVC\RVC20240604Nvidia50x0\ffmpeg.exe'
 ```
 
-The WSL runtime is `/home/zhaoyi/miniconda/envs/stable-ai/bin/python`; `--device auto` selects the RTX 4070 and falls back to CPU only when CUDA is unavailable. Models remain on `E:` and are reused through `/mnt/e`. Run `$VOICE_TOOL` and `$TALKNET_RUNNER` through `$WSL_GPU`; use `$PYTHON` for the other scripts. The Windows runtime remains the direct CPU fallback. Do not use the Microsoft Store `python3` launcher or the general Python 3.14 installation. Run preflight before writing output.
+Set DUBBING_WSL_PYTHON in PowerShell or pass -Python to the wrapper for your WSL acoustic environment. Reuse the installed models via their mounted paths. With --device auto, verify the selected device in preflight. Set $PYTHON to your Windows acoustic Python for native commands.
 
 Claude Code runs each PowerShell tool call in a fresh session, so variables do not persist between calls. Prepend the variable assignments each command needs to that same call. Run voice scoring, TalkNet, and other long GPU jobs with `run_in_background` (or a long `timeout`), and check their output when notified instead of polling. Inspect extracted frames and face crops directly with the Read tool, which displays images.
 
