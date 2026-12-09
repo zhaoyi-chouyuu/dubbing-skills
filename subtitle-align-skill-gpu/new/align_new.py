@@ -43,12 +43,13 @@ sys.path.insert(0, str(HERE))
 import core  # noqa: E402
 import engines  # noqa: E402
 
-VERSION = "new-1.3 (2026-12-09)"
+VERSION = "new-1.4 (2026-12-09)"
 DEFAULT_BASE = "/mnt/e/短剧配音字幕对齐"
 # 每种对齐器：整段对齐的音频上限、分块时的软跨度（遇到 1.5 秒以上停顿就切）、硬跨度（秒）
 ENGINE_LIMITS = {"cohere": (600, 60, 180), "cohere-nano": (600, 60, 180), "mfa": (240, 30, 90)}
 AUDIO_EXT = {".wav", ".flac", ".mp3", ".m4a", ".mp4", ".mov", ".mkv", ".aac"}
 MOVED_FAR_MS = 2000
+SNAP_REVIEW_MS = 300         # 按能量挪边界超过这么多毫秒的，标出来复核
 RESCUE_MIN_CHARS = 8          # 整段错位才重对：可疑的几条合计至少这么多字（按读音）
 _INTERJECTION_RE = re.compile(r"[あいうえおぁぃぅぇぉっーんはひふへほわやゃゅょアイウエオァィゥェォッーンハヒフヘホワ]+")
 
@@ -91,7 +92,8 @@ def parse_args(argv=None):
     rule.add_argument("--min-dur", type=int, default=400)
     rule.add_argument("--min-gap", type=int, default=33)
     rule.add_argument("--lead-in", type=int, default=0, help="入点提前量，默认 0（贴着声音）")
-    rule.add_argument("--lead-out", type=int, default=100, help="出点延后量，默认 100")
+    rule.add_argument("--lead-out", type=int, default=0,
+                      help="出点延后量，默认 0（贴着声音结束）；交付要求出点多留一点时再加，如 100")
     ap.add_argument("--report-dir", help="QC 报告目录（默认：输出 SRT 同目录下的 qc_reports/）")
     ap.add_argument("--keep-temp", action="store_true")
     a = ap.parse_args(argv)
@@ -587,6 +589,9 @@ def snap_edges(per_cue, seq, en, loose_s, loose_e) -> dict[int, list[str]]:
     res: dict[int, list[str]] = {}
     for i, k in enumerate(seq):
         if out[i][0] is not None and k in per_cue:
+            moved = max(abs(out[i][0] - per_cue[k]["start"]), abs(out[i][1] - per_cue[k]["end"]))
+            if moved:
+                per_cue[k]["snap_moved"] = max(per_cue[k].get("snap_moved", 0), moved)
             per_cue[k]["start"], per_cue[k]["end"] = out[i]
         if i in notes:
             res[k] = notes[i]
@@ -765,6 +770,8 @@ def build_report(ep: dict, a, engine, cross_engine) -> dict:
             elif k in ep["respelled"]:
                 info.append("按读音对齐：" + "、".join(f"{o}→{r}" for o, r in ep["respelled"][k]))
             info += ep["edge_notes"].get(k, [])
+            if pc.get("snap_moved", 0) > SNAP_REVIEW_MS:
+                flags.append(f"EDGE_MOVED：按声音能量把边界挪了 {pc['snap_moved']}ms，挪得多时偶尔会挪错，请听")
             if pc.get("internal_gap", 0) > 1.5:
                 flags.append(f"INTERNAL_GAP：句内有 {pc['internal_gap']:.1f}s 空档，可能文字和声音不一致或跨到别的句子")
             for n in ep["notes"].get(i, []):

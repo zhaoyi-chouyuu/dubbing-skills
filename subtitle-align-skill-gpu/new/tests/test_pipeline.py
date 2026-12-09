@@ -128,14 +128,14 @@ def test_full_pipeline():
         src, _ = core.read_srt(Path(tmp) / "ep01.srt")
         assert [c.lines for c in cues] == [c.lines for c in src], "文字和换行必须原样"
         got = [(c.start, c.end) for c in cues]
-        assert got[0] == (1000, 2100), got
-        assert got[1] == (2400, 2900), got
+        assert got[0] == (1000, 2000), got                     # 出点贴着声音结束（余量 0）
+        assert got[1] == (2400, 2800), got
         off = rep["old_srt_offset_ms"]
         assert -400 <= off <= -250, off                        # 旧字幕整体晚了 300ms
         assert got[2] == (3300 + off, 4300 + off), "画面字跟着整体偏移平移"
         assert got[3][0] == 5000 and got[3][1] == 6487, got     # 出点收到下一条入点前 33ms
         assert got[4] == (6520, 6920), got                     # 补足 400ms
-        assert got[5] == (9000, 10100), got
+        assert got[5] == (9000, 10000), got
         assert rep["validators"]["ok"], rep["validators"]
         assert rep["status"] == "passed", [(c["id"], c["flags"]) for c in rep["cues"] if c["flags"]]
         assert rep["counts"]["excluded"] == 1 and rep["counts"]["estimated"] == 0
@@ -151,9 +151,9 @@ def test_failed_and_unknown_words():
         rep, cues, _ = run(tmp, "--screen-ids", "3", engine=FakeEngine(drop={1}, unk={5}))
         by = {c["id"]: c for c in rep["cues"]}
         assert any(f.startswith("FAILED_ALIGN") for f in by[2]["flags"]), by[2]
-        assert 2100 <= cues[1].start and cues[1].end <= 5000 - 33, (cues[1].start, cues[1].end)
+        assert 2000 <= cues[1].start and cues[1].end <= 5000 - 33, (cues[1].start, cues[1].end)
         assert any("词典缺词" in x for x in by[6]["info"]) and not by[6]["flags"], by[6]
-        assert (cues[5].start, cues[5].end) == (9000, 10100)
+        assert (cues[5].start, cues[5].end) == (9000, 10000)
         assert rep["status"] == "needs_review" and rep["counts"]["estimated"] == 1
         assert rep["validators"]["ok"], "估计出来的时间也必须满足交付几何"
 
@@ -228,7 +228,7 @@ def test_block_mode_end_to_end():
             align_new.plan_blocks = orig_plan
         assert rep["blocks"][0]["mode"] == "blocks"
         got = [(c.start, c.end) for c in cues]
-        assert got[0] == (1000, 2100) and got[5] == (9000, 10100), got
+        assert got[0] == (1000, 2000) and got[5] == (9000, 10000), got
         assert rep["validators"]["ok"]
 
 
@@ -403,16 +403,25 @@ def test_respelled_start_moves_off_previous_tail():
     with tempfile.TemporaryDirectory() as tmp:
         rep, cues, _ = run(tmp, srt_text=srt, truth=truth, engine=RespellFake(truth=heard_by_fake))
         assert abs(cues[1].start - 2280) <= 30, (cues[1].start, cues[1].end)
-        assert abs(cues[0].end - 2100) <= 30, (cues[0].start, cues[0].end)
+        assert abs(cues[0].end - 2000) <= 30, (cues[0].start, cues[0].end)
         assert any("起声处" in x for x in rep["cues"][1]["info"]), rep["cues"][1]["info"]
         assert any("尾音" in x for x in rep["cues"][0]["info"]), rep["cues"][0]["info"]
-        assert rep["status"] == "passed", [(c["id"], c["flags"]) for c in rep["cues"] if c["flags"]]
+        flagged = [(c["id"], c["flags"]) for c in rep["cues"] if c["flags"]]
+        assert len(flagged) == 1 and flagged[0][1][0].startswith("EDGE_MOVED"), flagged   # 挪了 0.43 秒：标出来复核
     with tempfile.TemporaryDirectory() as tmp:     # 两句之间有很轻的残响（干净干音里常见）
         rep, cues, _ = run(tmp, srt_text=srt, truth=truth, engine=RespellFake(truth=heard_by_fake),
                            quiet=[(2.0, 2.3)])
         assert abs(cues[1].start - 2280) <= 40, (cues[1].start, rep["energy"])
-        assert abs(cues[0].end - 2100) <= 40, (cues[0].start, cues[0].end)
+        assert abs(cues[0].end - 2000) <= 40, (cues[0].start, cues[0].end)
 
+
+def test_large_energy_move_is_flagged():
+    truth = [("こんにちは", 1.0, 2.0), ("ありがとう", 3.0, 4.0)]
+    fake = [("こんにちは", 1.0, 2.0), ("ありがとう", 2.5, 4.0)]      # 入点落在 0.5 秒静音里
+    with tempfile.TemporaryDirectory() as tmp:
+        rep, cues, _ = run(tmp, srt_text=srt_of(truth), truth=truth, engine=FakeEngine(truth=fake))
+        assert abs(cues[1].start - 2980) <= 30, cues[1].start
+        assert any(f.startswith("EDGE_MOVED") for f in rep["cues"][1]["flags"]), rep["cues"][1]
 
 def test_asr_compared_by_reading():
     truth = [("こんにちは", 1.0, 2.0), ("カイだよ", 3.0, 4.0)]
