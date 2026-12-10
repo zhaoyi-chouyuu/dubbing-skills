@@ -12,8 +12,6 @@
 | `anime-jp-zh-subtitles-test` | 日语动画原声听写、字幕文字归属与校对 |
 | `shortdrama-text-standards` | 短剧字幕文本规范与质检 |
 | `cms-jp-postdub-subtitle-formatting` | 配音后日文字幕格式整理 |
-| `cosyvoice3-voice-cloning` | CosyVoice3 声音克隆 WebUI |
-| `style-bert-vits2-tts` | Style-Bert-VITS2 语音合成 |
 | `vocal-separation-ensemble` | 人声 / BGM 分离 |
 
 ### 配音台本 beta1.6：标准方案 / 实验方案
@@ -78,6 +76,6 @@ git -C "$env:USERPROFILE\.claude\skills" pull
 1. 从宿主实际加载的 skill 目录运行。准备与台本自动化、翻译与文字规范分别成对安装在同一父目录。Claude Code 示例使用用户目录下的 .claude/skills；Codex 使用其已配置的技能目录。审阅人记录使用实际宿主身份。
 2. 先确定项目输入、独立输出、模型根目录及 Windows/WSL 各自的 Python。各参考文件中已有的盘符、conda 环境名和显卡型号属于部署示例。Windows 路径传给 WSL 前使用 wslpath 转换。优先复用已验证的 GPU 环境与模型。
 3. 分离器通过 -Distro、-AiModelsRootWsl、-AudioSeparatorWsl 和 -FfmpegWsl 指定安装位置。字幕新版先在技能目录执行 bash new/check_env_new.sh，按需设置 COHERE_PY、COHERE_MODEL_DIR、COHERE_NANO_MODEL_DIR、MFA_BIN、MFA_ROOT_DIR；运行时用所选 Python 并核对入口帮助中的模型参数。日语 MFA 需要声学模型和词典 japanese_mfa。
-4. 传统 V26 单独检查它的引擎和 Whisper/Qwen 环境。台本声纹、TalkNet、动画听写、Qwen 试跑、TTS 和声音克隆仅在选择对应流程时准备。运行各入口的环境检查和小样，记录实际工具版本、模型、设备与输出位置。
+4. 传统 V26 单独检查它的引擎和 Whisper/Qwen 环境。台本声纹、TalkNet、动画听写、Qwen 试跑仅在选择对应流程时准备。运行各入口的环境检查和小样，记录实际工具版本、模型、设备与输出位置。
 
 台本 WSL 启动器支持 PowerShell 环境变量 DUBBING_WSL_PYTHON 或 -Python。翻译阶段的音高提示用 NumPy、librosa、soundfile；视频抽帧用 OpenCV、Pillow，配音时长估算用 pyopenjtalk。这些工具按需加载。V26 的 V26_ENGINE_DIR 指向包含 master_aligner_v26.py 和 engine.sha256 的锁定引擎目录；旧引擎的标准预检沿用原有模型与素材目录布局，使用其他挂载点时先映射对应目录，再运行严格预检。
