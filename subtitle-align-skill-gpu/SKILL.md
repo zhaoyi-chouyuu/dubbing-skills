@@ -19,16 +19,16 @@ source "${DUBBING_RUNTIME:-$HOME/Documents/ChatGPT/dubbing-runtime}/env.sh"
 
 ```bash
 dubbing align-preflight                                                  # 换机器或报错时才需要
-dubbing align --audio "$audio" --srt "$srt" --out "$out"                 # 单集，默认 Cohere Nano
-dubbing align --audio "$dialogue" --audio "$monologue" --srt "$srt" --out "$out"
-dubbing align --base "$project" --show "$show" --episodes 1-10           # 整部剧
+dubbing align --engine cohere-nano --audio "$audio" --srt "$srt" --out "$out"   # 单集
+dubbing align --engine cohere-nano --audio "$dialogue" --audio "$monologue" --srt "$srt" --out "$out"
+dubbing align --engine cohere-nano --base "$project" --show "$show" --episodes 1-10   # 整部剧
 dubbing v26 --audio "$audio" --srt "$srt" --out "$out"                   # 只在用户说「传统版」时
 ```
 
 - 直接用配音音频对一次就交付。不加 `--cross-check`，也不先做人声分离：6 分钟的音频用 Nano 约 1 分钟，加上 MFA 交叉检查跑了 16 分钟还没有结果。
 - MFA 候补默认是开的，在 Mac 上也可能很慢。用户在等结果时加 `--no-rescue`；QC 里连续几条都标 ASR_MISMATCH 或 MOVED_FAR 时告诉用户，再决定要不要为这一集重跑。
 - 退出码 1 表示有条目要复核，SRT 已经写好了。
-- 用户没指定时用 Nano；指定 2B 用 `--engine cohere`，指定 MFA 用 `--engine mfa`。
+- 用户没指定时用 Nano，要写明 `--engine cohere-nano`；指定 2B 用 `--engine cohere`，指定 MFA 用 `--engine mfa`。
 
 ## 先选版本
 
