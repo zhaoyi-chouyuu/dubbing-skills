@@ -8,6 +8,7 @@
 | `dubbing-script-automation` | 配音台本自动化（beta1.6），交付三份日文 Excel |
 | `dubbing-vocal-assembly` | 按台本/字幕逐句剪辑并对齐配音 |
 | `subtitle-align-skill-gpu` | 字幕时间码对齐：新版默认 Cohere Transcribe 2.0 强制对齐（Nano 省显存，MFA 轻量备选）；说「用传统版」走 V26（WhisperX / Qwen） |
+| `dub-audio-to-srt` | 台本 + 配好的日语音频 → 日语成品 SRT：Cohere 对一次，去标点、去反应音、排行后直接交付 |
 | `shortdrama-translation-subtitle` | 按原轴翻译成日文观看字幕或配音字幕，交付全剧角色卡与 QC |
 | `anime-jp-zh-subtitles-test` | 日语动画原声听写、字幕文字归属与校对 |
 | `shortdrama-text-standards` | 短剧字幕文本规范与质检 |
@@ -69,6 +70,7 @@ git -C "$env:USERPROFILE\.claude\skills" pull
 | 分角色录音 → 逐集配音 | vocal-assembly 按录音是否跨集、是否已粗对位选模式；默认 Whisper large-v3-turbo 配合波形找句。Qwen3-ASR 与 ForcedAligner 仅供指定试跑 | 重开成品 WAV，逐句核对开口、尾音与反应声，实际试听且放行检查通过后交付 |
 | 音视频 → 人声或 BGM | vocal-separation-ensemble 用 WSL audio-separator、FFmpeg。BGM 默认 BS-Roformer，人声默认 MelBand，双模型仅在明确指定时运行 | 请求的音轨或换轨视频，视频检查流及片长 |
 | 正确 SRT 和配音 → 校时 | subtitle-align-skill-gpu 默认 Cohere 2B，低显存可选 Nano。连续低匹配段按条件尝试 MFA，CPU 也可显式选择 MFA。传统 V26 单独选择 | 逐集 SRT 与 QC，保留条数、顺序、换行和正文。1.4 默认尾延长 0 ms，能量修正单端移动超过 300 ms 标记 EDGE_MOVED |
+| 日语台本和配好的音频 → 成品 SRT | dub-audio-to-srt 拆台词，调用 subtitle-align-skill-gpu 的 Cohere 对一次，再拼句排行；不加交叉检查 | 可直接导入的 SRT，和需要听的条目清单 |
 | 配音后日文字幕 → 排版 | shortdrama-text-standards 定义文字规范；CMS 交付另走 cms-jp-postdub-subtitle-formatting 的格式检查 | 逐集成品及格式审核结果 |
 
 ### 在目标电脑定位工具
