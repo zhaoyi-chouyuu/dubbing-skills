@@ -29,6 +29,7 @@ dubbing v26 --audio "$audio" --srt "$srt" --out "$out"                   # 只�
 - MFA 候补默认是开的，在 Mac 上也可能很慢。用户在等结果时加 `--no-rescue`；QC 里连续几条都标 ASR_MISMATCH 或 MOVED_FAR 时告诉用户，再决定要不要为这一集重跑。
 - 退出码 1 表示有条目要复核，SRT 已经写好了。
 - 用户没指定时用 Nano，要写明 `--engine cohere-nano`；指定 2B 用 `--engine cohere`，指定 MFA 用 `--engine mfa`。
+- 设备保持默认的 CPU。M2（16GB）上用 6 分钟音频实测：Nano 用 CPU 46 秒，用 GPU（`--device mps`）48 秒，时间码完全一样；2B 用 GPU 4 分钟没跑完，用 CPU 3 分钟没跑完。
 
 ## 先选版本
 
