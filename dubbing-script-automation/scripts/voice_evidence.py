@@ -208,7 +208,15 @@ def load_runtime(model_path: Path, device_name: str, model_kind: str = "resnet34
         load_path = model_path / "pytorch_model.bin" if model_path.is_dir() and (model_path / "pytorch_model.bin").is_file() else model_path
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", message=r"You are using `torch\.load` with `weights_only=False`.*")
-            model = Model.from_pretrained(str(load_path))
+            if sys.platform == "darwin":
+                # Newer torch loads weights only; allow the metadata classes in the official checkpoint.
+                from pyannote.audio.core.task import Problem, Resolution, Specifications
+                from torch.torch_version import TorchVersion
+
+                with torch.serialization.safe_globals([Problem, Resolution, Specifications, TorchVersion]):
+                    model = Model.from_pretrained(str(load_path))
+            else:
+                model = Model.from_pretrained(str(load_path))
         # The default backend remains the existing pyannote ResNet34 implementation.
         identity = f"{type(model).__module__}.{type(model).__name__}".casefold()
         if "resnet34" not in identity:

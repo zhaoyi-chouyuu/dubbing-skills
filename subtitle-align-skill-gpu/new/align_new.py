@@ -44,7 +44,8 @@ import core  # noqa: E402
 import engines  # noqa: E402
 
 VERSION = "new-1.4 (2026-12-09)"
-DEFAULT_BASE = "/mnt/e/短剧配音字幕对齐"
+IS_MAC = sys.platform == "darwin"
+DEFAULT_BASE = str(Path.cwd()) if IS_MAC else "/mnt/e/短剧配音字幕对齐"
 # 每种对齐器：整段对齐的音频上限、分块时的软跨度（遇到 1.5 秒以上停顿就切）、硬跨度（秒）
 ENGINE_LIMITS = {"cohere": (600, 60, 180), "cohere-nano": (600, 60, 180), "mfa": (240, 30, 90)}
 AUDIO_EXT = {".wav", ".flac", ".mp3", ".m4a", ".mp4", ".mov", ".mkv", ".aac"}
@@ -77,7 +78,7 @@ def parse_args(argv=None):
                      help="Cohere 连续几条和听写对不上（整段错位）时，自动用 MFA 只重对这一段，"
                           "听写更一致才换（默认开；需要听写检查和 mfa 环境）")
     eng.add_argument("--lang", default="ja")
-    eng.add_argument("--device", default="cuda")
+    eng.add_argument("--device", default="cpu" if IS_MAC else "cuda")
     eng.add_argument("--max-full-sec", type=float,
                      help="超过这个时长改为分块对齐（默认 Cohere 600 秒、MFA 240 秒）")
     eng.add_argument("--mfa-extra-dict", help="MFA 补充词典（每行：词<TAB>音素），用来补人名等缺词")
@@ -927,6 +928,7 @@ def run_validators(src, out, a, allowed_pairs: set[tuple[int, int]]) -> dict:
     新版文字是冻结的、不做去重，所以：validate_srt 的 DUP（块内重复行）说明源字幕本身就有，只记信息；
     保护清单里的真实叠说、画面字和对白同时出现造成的 GAP 不算失败。其他任何门不过都算验收未过。
     """
+    src, out = str(Path(src).resolve()), str(Path(out).resolve())  # 验收脚本在 tools/ 目录里运行
     res = {"ok": True, "pending_ids": [], "notes": []}
     p = subprocess.run([sys.executable, str(TOOLS / "validate_srt.py"), src, out,
                         "--min-dur", str(a.min_dur / 1000), "--min-gap", str(a.min_gap / 1000)],

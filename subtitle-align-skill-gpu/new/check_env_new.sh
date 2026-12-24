@@ -3,6 +3,8 @@
 #   bash check_env_new.sh            检查 Cohere（默认对齐器）和 MFA（备选）
 # 退出码：0 = 默认对齐器 Cohere 可用；1 = Cohere 不可用（可看 MFA 一项是否可用来顶替）
 set -u
+MAC=0; [ "$(uname -s)" = Darwin ] && MAC=1
+if [ $MAC -eq 1 ]; then source "${DUBBING_RUNTIME:-$HOME/Documents/ChatGPT/dubbing-runtime}/env.sh" || exit 1; fi
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PY="${COHERE_PY:-$HOME/miniconda/envs/cohere-asr/bin/python}"
 MFA_BIN="${MFA_BIN:-$HOME/miniconda/envs/mfa/bin}"
@@ -34,6 +36,8 @@ try:
         print(f"  [OK]   CUDA：{torch.cuda.get_device_name(0)}，空闲显存 {free / 2**30:.1f} / {total / 2**30:.1f} GB")
         if free < 5.5 * 2**30:
             print("  [WARN] 空闲显存不到 5.5GB：2B 可能放不下，先关掉占显卡的程序，或用 --engine cohere-nano")
+    elif sys.platform == "darwin":
+        print("  [OK]   macOS，用 CPU")
     else:
         bad.append("cuda")
         print("  [FAIL] CUDA 不可用（显卡驱动 / WSL GPU 支持）")
@@ -54,7 +58,9 @@ else
 fi
 for d in "$M2B" "$MNANO"; do
   if [ -f "$d/config.json" ]; then pass "模型：$d"; else
-    if [ "$d" = "$M2B" ]; then fail "缺模型：$d"; ok=1; else warn "缺 Nano 模型：$d（只影响 --engine cohere-nano）"; fi
+    # Mac 默认用 Nano，其他机器默认用 2B：缺默认模型才算失败
+    if [ $MAC -eq 1 ]; then default="$MNANO"; else default="$M2B"; fi
+    if [ "$d" = "$default" ]; then fail "缺模型：$d"; ok=1; else warn "缺模型：$d（不是这台机器默认用的）"; fi
   fi
 done
 if command -v ffmpeg >/dev/null 2>&1; then pass "ffmpeg：$(command -v ffmpeg)"; else fail "缺 ffmpeg（读音频要用）"; ok=1; fi
@@ -75,5 +81,5 @@ for t in validate_srt.py check_delivery.py srt_audit.py; do
   if [ -f "$HERE/../tools/$t" ]; then pass "tools/$t"; else fail "缺 tools/$t"; ok=1; fi
 done
 
-if [ $ok -eq 0 ]; then echo "结论：新版可以运行（默认 Cohere 2B）"; else echo "结论：Cohere 不可用，见上面的 FAIL"; fi
+if [ $ok -eq 0 ]; then echo "结论：新版可以运行（默认 Cohere $([ $MAC -eq 1 ] && echo Nano || echo 2B)）"; else echo "结论：Cohere 不可用，见上面的 FAIL"; fi
 exit $ok

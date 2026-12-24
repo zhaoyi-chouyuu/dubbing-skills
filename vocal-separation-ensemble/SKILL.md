@@ -13,6 +13,24 @@ Use this skill for local vocal separation in dubbing workflows. Choose the model
 
 The wrapper batches inputs in one process, loads the selected model once, and emits the requested stem.
 
+## macOS 运行
+
+在 Mac 上用本节的命令，代替下文的 PowerShell、WSL 和 `E:\` 路径；流程、关卡和验收规则不变。只用 CPU。每个新终端、每次命令前先载入环境（运行目录不在这里时，改 `DUBBING_RUNTIME`）：
+
+```bash
+source "${DUBBING_RUNTIME:-$HOME/Documents/ChatGPT/dubbing-runtime}/env.sh"
+```
+
+```bash
+dubbing separate "$input" --out-dir "$out"                               # BGM（BS-Roformer）
+dubbing separate "$input" --out-dir "$out" --stem vocals                 # 人声（MelBand）
+```
+
+- 可以传多个文件或一个目录，目录只扫第一层。音频得到 `*_BGM.wav` 或 `*_Vocals.wav`，视频得到换好音轨的同名 MP4。
+- 改分辨率用 `--scale 1440:2560`，覆盖已有成品用 `--overwrite`，保留中间文件用 `--keep-work`。`--stem ensemble` 只在用户明确要双模型时用。
+- 外置硬盘不支持硬链接时，直接输出到上面会失败。先输出到本机目录，再复制过去。
+- 只是给字幕对时间，不需要先分离人声。
+
 ## BGM / Vocal-removed Output (Default)
 
 Run the PowerShell wrapper for one or more audio/video files, or a folder containing them:

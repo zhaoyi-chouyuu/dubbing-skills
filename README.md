@@ -71,6 +71,14 @@ git -C "$env:USERPROFILE\.claude\skills" pull
 | 正确 SRT 和配音 → 校时 | subtitle-align-skill-gpu 默认 Cohere 2B，低显存可选 Nano。连续低匹配段按条件尝试 MFA，CPU 也可显式选择 MFA。传统 V26 单独选择 | 逐集 SRT 与 QC，保留条数、顺序、换行和正文。1.4 默认尾延长 0 ms，能量修正单端移动超过 300 ms 标记 EDGE_MOVED |
 | 配音后日文字幕 → 排版 | shortdrama-text-standards 定义文字规范；CMS 交付另走 cms-jp-postdub-subtitle-formatting 的格式检查 | 逐集成品及格式审核结果 |
 
+### 在 Mac 上使用
+
+配音相关的 6 个 skill（台本准备、台本自动化、配音剪辑、人声分离、字幕对齐、配音后字幕格式）开头都有「macOS 运行」一节，写明 Mac 上的命令。先载入本机环境，再用 `dubbing` 命令；下面第 1–4 条里的 WSL、盘符和 conda 环境只适用于 Windows 电脑。
+
+```bash
+source "${DUBBING_RUNTIME:-$HOME/Documents/ChatGPT/dubbing-runtime}/env.sh"
+```
+
 ### 在目标电脑定位工具
 
 1. 从宿主实际加载的 skill 目录运行。准备与台本自动化、翻译与文字规范分别成对安装在同一父目录。Claude Code 示例使用用户目录下的 .claude/skills；Codex 使用其已配置的技能目录。审阅人记录使用实际宿主身份。
