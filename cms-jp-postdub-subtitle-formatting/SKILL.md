@@ -5,6 +5,18 @@ description: Format, audit, and safely correct Japanese SRT/ASS subtitles after 
 
 # CMS 日语配音后字幕格式整理
 
+## macOS 运行
+
+在 Mac 上用本节的命令，代替下文的 PowerShell、WSL 和 `E:\` 路径；流程、关卡和验收规则不变。只用 CPU。每个新终端、每次命令前先载入环境（运行目录不在这里时，改 `DUBBING_RUNTIME`）：
+
+```bash
+source "${DUBBING_RUNTIME:-$HOME/Documents/ChatGPT/dubbing-runtime}/env.sh"
+```
+
+```bash
+dubbing cms-audit "$subs" --report "$work/cms.csv"                       # 横屏加 --screen horizontal
+```
+
 ## Default screen mode
 
 This project uses vertical subtitles by default. Use the vertical limits—24 CPP per line and 48 CPP per cue—for every audit, correction, and QC report unless the user explicitly requests horizontal subtitles. Do not run a horizontal audit or apply horizontal limits based on assumption.

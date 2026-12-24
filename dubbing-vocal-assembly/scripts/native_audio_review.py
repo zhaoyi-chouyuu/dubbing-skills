@@ -8,6 +8,7 @@ import math
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import unicodedata
 from functools import lru_cache
@@ -91,6 +92,11 @@ def agy_executable():
         found = shutil.which(name)
         if found:
             return found
+    if sys.platform == "darwin":
+        runtime = Path(os.environ.get("DUBBING_RUNTIME") or Path.home() / "Documents/ChatGPT/dubbing-runtime")
+        for candidate in (runtime / "bin/agy", Path.home() / ".local/bin/agy"):
+            if candidate.is_file():
+                return str(candidate)
     installed = Path.home() / ".local/bin/agy.exe"
     if installed.is_file():
         return str(installed)

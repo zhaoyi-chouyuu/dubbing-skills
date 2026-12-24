@@ -7,6 +7,22 @@ metadata:
 
 # 短剧配音逐句剪辑与合成
 
+## macOS 运行
+
+在 Mac 上用本节的命令，代替下文的 PowerShell、WSL 和 `E:\` 路径；流程、关卡和验收规则不变。只用 CPU。每个新终端、每次命令前先载入环境（运行目录不在这里时，改 `DUBBING_RUNTIME`）：
+
+```bash
+source "${DUBBING_RUNTIME:-$HOME/Documents/ChatGPT/dubbing-runtime}/env.sh"
+```
+
+```bash
+dubbing assemble --help                                                  # 即 scripts/assemble_stems.py：找句、建计划、渲染、放行
+dubbing whisper --audio "$actor_wav" --cache-dir "$work/asr"             # 演员整轨听写，large-v3-turbo，CPU INT8
+dubbing qwen --audio "$audio" --start 2 --end 8 --out "$work/asr.json"   # 只在用户指定 Qwen 试跑时；每窗最多 300 秒
+```
+
+疑点复听用的 `agy` 会先找 `DUBBING_AGY` 和 PATH，再找运行目录的 `bin/agy`。它会把声音片段传到 Google，项目允许外传时才用。
+
 ## 工作对象与唯一完成标准
 
 来料始终是**按角色分开的待剪录音**。已完成的视频/原声用于核对剧情、人物轮次和重叠；最终审核台本（没有时用经确认的字幕）提供每句内容、角色和目标开始时间。已剪好的成品音频不是本 skill 的剪辑 mode。

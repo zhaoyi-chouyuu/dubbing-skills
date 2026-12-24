@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Host supplement. Canonical check_env.sh is retained byte-for-byte.
 set -euo pipefail
+if [[ "$(uname -s)" == Darwin ]]; then
+  exec "${DUBBING_RUNTIME:-$HOME/Documents/ChatGPT/dubbing-runtime}/bin/dubbing" v26 --preflight "$@"
+fi
 SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PY="$HOME/miniconda/envs/stable-ai/bin/python"
 if [[ -n "${V26_ENGINE_DIR:-}" ]]; then

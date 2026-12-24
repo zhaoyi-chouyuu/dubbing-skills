@@ -9,6 +9,24 @@ metadata:
 
 Use this skill only after the preparation package has explicit user approval. Claude Code (the main session) remains the final role reviewer. This skill has one workflow, **beta1.6**. It runs on either the standard track or the opt-in experimental track recorded in the preparation package (see "Workflow track" below). There is no separate production branch. Both tracks keep every gate, audit, and delivery rule in this file.
 
+## macOS 运行
+
+在 Mac 上用本节的命令，代替下文的 PowerShell、WSL 和 `E:\` 路径；流程、关卡和验收规则不变。只用 CPU。每个新终端、每次命令前先载入环境（运行目录不在这里时，改 `DUBBING_RUNTIME`）：
+
+```bash
+source "${DUBBING_RUNTIME:-$HOME/Documents/ChatGPT/dubbing-runtime}/env.sh"
+```
+
+| 下文和 references 里的写法 | Mac 上用 |
+|---|---|
+| `& $PYTHON $TOOL …` | `dubbing script …`（`dubbing script --help` 看全部子命令） |
+| `& $WSL_GPU $TALKNET_RUNNER …`、`& $PYTHON $TALKNET_RUNNER …` | `dubbing talknet …`，`$TALKNET_ROOT` 由环境给出 |
+| `$VOICE_TOOL`、`$VOICE_ENSEMBLE`、`$SKILL_DIR\scripts\*.py` | `"$DUBBING_PY" "$DUBBING_SKILLS/dubbing-script-automation/scripts/<脚本>.py" …` |
+| `$VOICE_MODEL_CAMPLUS`、`$VOICE_MODEL_ECAPA512`、`$VOICE_MODEL_RESNET34` | `$DUBBING_CAMPLUS`、`$DUBBING_ECAPA512`、`$DUBBING_RESNET34` |
+| 行尾的反引号续行 | `\` |
+
+开始前用 `dubbing speaker-preflight` 检查三个声纹模型，用 `dubbing talknet preflight --tool-root "$TALKNET_ROOT" --device auto` 检查 TalkNet。
+
 ## Highest-priority execution invariant — continuous run and only valid stopping points
 
 This invariant governs the entire skill and overrides any phase-level wording such as "episode complete", "batch complete", "draft complete", or "review complete". Once the preparation package is approved, continue working without yielding the task merely because a local phase or group of episodes has finished.

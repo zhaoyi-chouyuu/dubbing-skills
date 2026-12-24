@@ -11,6 +11,31 @@ Use this skill before character attribution. It discovers source material in pla
 
 Preparation feeds one beta1.6 workflow only. Anonymous speaker labels are acoustic clusters, not people: `Speaker01` in episode 1 has no guaranteed identity relationship to `Speaker01` in episode 2. Preparation may segment speech before confirmation, but it does not create named voice identities before the user confirms the complete first-episode mapping and authorizes anchor extraction.
 
+## macOS 运行
+
+在 Mac 上用本节的命令，代替下文的 PowerShell、WSL 和 `E:\` 路径；流程、关卡和验收规则不变。只用 CPU。每个新终端、每次命令前先载入环境（运行目录不在这里时，改 `DUBBING_RUNTIME`）：
+
+```bash
+source "${DUBBING_RUNTIME:-$HOME/Documents/ChatGPT/dubbing-runtime}/env.sh"
+```
+
+| 下文的写法 | Mac 上用 |
+|---|---|
+| `& $PYTHON $DISCOVER …`、`& $WSL_GPU $DISCOVER …` | `dubbing prepare …`（自动带上分段模型、三个声纹模型和 FFmpeg，不用再传） |
+| `& $WSL_GPU $ANONYMOUS_DRAFT preflight …` | `dubbing speaker-preflight` |
+| `& $PYTHON $PREPARE …`、`& $WSL_GPU $PREPARE …` | `"$DUBBING_PY" "$DUBBING_SKILLS/dubbing-script-preparation/scripts/prepare_package.py" …` |
+| `& $PYTHON "$AUTOMATION\scripts\dubbing_tool.py" …` | `dubbing script …` |
+| `vocal-separation-ensemble\scripts\run.ps1 … -Stem Vocals` | `dubbing separate "$video" --out-dir "$out" --stem vocals` |
+| `$DIARIZATION_PIPELINE`、`$FFMPEG`、`$AUTOMATION` | `$DUBBING_DIARIZATION`、`$FFMPEG_BINARY`、`$DUBBING_SKILLS/dubbing-script-automation` |
+| `$VOICE_MODEL_CAMPLUS`、`$VOICE_MODEL_ECAPA512`、`$VOICE_MODEL_RESNET34` | `$DUBBING_CAMPLUS`、`$DUBBING_ECAPA512`、`$DUBBING_RESNET34` |
+
+先检查素材，再正式建包：
+
+```bash
+dubbing prepare --project-root "$project" --discover-only
+dubbing prepare --project-root "$project" --workflow-track standard
+```
+
 ## Workflow track selection (标准方案 / 实验方案)
 
 beta1.6 has two tracks. Every rule in this file applies to both unless the experimental reference says otherwise.
